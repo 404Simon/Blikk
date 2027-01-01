@@ -4,8 +4,10 @@
 )]
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -280,6 +282,33 @@ fn a_photo_is_recognised_whatever_its_folder_name_or_date_became() {
             [&ShotState::New, &ShotState::Known, &ShotState::Known]
         );
     }
+}
+
+#[test]
+fn odd_names_and_dates_are_imported_like_all_others() {
+    let mut desk = Desk::with_card(1);
+    let odd = OsStr::from_bytes(b"bad\xff.jpg");
+    shoot(&desk.card().join("DCIM").join(odd), 1);
+    let old = desk.card().join("DCIM/old.jpg");
+    shoot(&old, 2);
+    let before_1970 = SystemTime::UNIX_EPOCH - Duration::from_secs(100);
+    let file = OpenOptions::new().append(true).open(&old).unwrap();
+    file.set_modified(before_1970).unwrap();
+
+    desk.open();
+    desk.copy(Some("Norway"), None).unwrap();
+    desk.wait_for_copies(3);
+    desk.view.wait_for_thumbnails(3);
+
+    let norway = desk.bench.pictures().join("Norway");
+    assert!(norway.join(odd).is_file());
+    let copied = fs::metadata(norway.join("old.jpg")).unwrap();
+    assert_eq!(copied.modified().unwrap(), before_1970);
+    for item in desk.view.items() {
+        desk.view.ask(Request::Open(item.id)).unwrap();
+    }
+    desk.reopen();
+    assert_eq!(states(&desk.view), names(&["Known"]));
 }
 
 #[test]

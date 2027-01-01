@@ -41,6 +41,13 @@ fn has_stable_inodes(root: &Path) -> io::Result<bool> {
     Ok(u32::try_from(kind).is_ok_and(|kind| STABLE_INODES.contains(&kind)))
 }
 
+pub fn modified(metadata: &Metadata) -> i64 {
+    metadata
+        .mtime()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(metadata.mtime_nsec())
+}
+
 fn is_gone(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -114,10 +121,7 @@ impl Walk<'_> {
     fn stamp(&self, metadata: &Metadata) -> Stamp {
         Stamp {
             bytes: metadata.len(),
-            modified: metadata
-                .mtime()
-                .saturating_mul(1_000_000_000)
-                .saturating_add(metadata.mtime_nsec()),
+            modified: modified(metadata),
             inode: self.has_stable_inodes.then(|| metadata.ino()),
         }
     }

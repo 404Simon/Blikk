@@ -1,11 +1,10 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::LeftOut;
-use blikk_library::scan::scan;
+use blikk_library::scan::{modified, scan};
 use blikk_library::scope::Scopes;
 
 use crate::source::{Error, Listing, Result, Source, SourceFile};
@@ -41,7 +40,7 @@ impl Source for Drive {
             .found
             .into_iter()
             .map(|found| SourceFile {
-                modified: time_of(found.stamp.modified),
+                modified: Some(found.stamp.modified),
                 path: found.path,
                 bytes: found.stamp.bytes,
             })
@@ -71,9 +70,8 @@ impl Source for Drive {
                 Err(error) => return Err(self.explain(&error)),
             }
         }
-        let modified = source.metadata().and_then(|metadata| metadata.modified());
-        let modified = modified.map_err(|error| self.explain(&error))?;
-        if file.modified == Some(modified) {
+        let metadata = source.metadata().map_err(|error| self.explain(&error))?;
+        if file.modified == Some(modified(&metadata)) {
             Ok(())
         } else {
             Err(Error::Changed)
@@ -84,14 +82,5 @@ impl Source for Drive {
         File::open(self.root.join(&file.path))
             .and_then(|file| Fingerprint::of_file(&file))
             .map_err(|error| self.explain(&error))
-    }
-}
-
-fn time_of(nanoseconds: i64) -> Option<SystemTime> {
-    let distance = Duration::from_nanos(nanoseconds.unsigned_abs());
-    if nanoseconds < 0 {
-        SystemTime::UNIX_EPOCH.checked_sub(distance)
-    } else {
-        SystemTime::UNIX_EPOCH.checked_add(distance)
     }
 }

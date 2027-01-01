@@ -92,6 +92,7 @@ pub struct Import {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
     pub kinds: BTreeMap<String, u64>,
+    #[serde(with = "crate::raw")]
     pub unreadable: Vec<PathBuf>,
 }
 
@@ -102,8 +103,25 @@ pub enum AlbumChoice {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "PathBuf", into = "PathBuf")]
+#[serde(try_from = "Unchecked", into = "Unchecked")]
 pub struct Folder(PathBuf);
+
+#[derive(Serialize, Deserialize)]
+struct Unchecked(#[serde(with = "crate::raw")] PathBuf);
+
+impl TryFrom<Unchecked> for Folder {
+    type Error = BadFolder;
+
+    fn try_from(Unchecked(path): Unchecked) -> Result<Self, BadFolder> {
+        path.try_into()
+    }
+}
+
+impl From<Folder> for Unchecked {
+    fn from(Folder(path): Folder) -> Self {
+        Self(path)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BadFolder {

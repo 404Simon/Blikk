@@ -21,20 +21,50 @@ pub struct Envelope {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
-    AddLibrary { name: String, folder: PathBuf },
-    RenameLibrary { library: LibraryId, name: String },
+    AddLibrary {
+        name: String,
+        #[serde(with = "crate::raw")]
+        folder: PathBuf,
+    },
+    RenameLibrary {
+        library: LibraryId,
+        name: String,
+    },
     ForgetLibrary(LibraryId),
-    OpenDrive { volume: String },
-    IgnoreDrive { volume: String },
-    CreateAlbum { name: String, items: Vec<ItemId> },
-    RenameAlbum { album: AlbumId, name: String },
+    OpenDrive {
+        volume: String,
+    },
+    IgnoreDrive {
+        volume: String,
+    },
+    CreateAlbum {
+        name: String,
+        items: Vec<ItemId>,
+    },
+    RenameAlbum {
+        album: AlbumId,
+        name: String,
+    },
     DeleteAlbum(AlbumId),
-    AddToAlbum { album: AlbumId, items: Vec<ItemId> },
-    RemoveFromAlbum { album: AlbumId, items: Vec<ItemId> },
+    AddToAlbum {
+        album: AlbumId,
+        items: Vec<ItemId>,
+    },
+    RemoveFromAlbum {
+        album: AlbumId,
+        items: Vec<ItemId>,
+    },
     Open(ItemId),
     Locate(LibraryId),
-    ChooseFolder { library: LibraryId, folder: PathBuf },
-    OpenImport { device: Device, library: LibraryId },
+    ChooseFolder {
+        library: LibraryId,
+        #[serde(with = "crate::raw")]
+        folder: PathBuf,
+    },
+    OpenImport {
+        device: Device,
+        library: LibraryId,
+    },
     LeaveImport,
     Preview(ShotId),
     Copy(Copy),
@@ -53,18 +83,21 @@ pub struct Copy {
 pub enum Response {
     Done,
     LibraryAdded(LibraryId),
-    DriveOpened(PathBuf),
+    DriveOpened(#[serde(with = "crate::raw")] PathBuf),
     AlbumCreated(AlbumId),
     Opened(Opened),
-    Located(PathBuf),
+    Located(#[serde(with = "crate::raw")] PathBuf),
     FolderChosen(Folder),
-    Previewed(PathBuf),
+    Previewed(#[serde(with = "crate::raw")] PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opened {
+    #[serde(with = "crate::raw")]
     pub file: PathBuf,
+    #[serde(with = "crate::raw")]
     pub display: PathBuf,
+    #[serde(with = "crate::raw")]
     pub motion: Option<PathBuf>,
     pub bytes: u64,
 }

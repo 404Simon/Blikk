@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use blikk_core::import::{Shot, ShotId, ShotKind, ShotState};
 use blikk_core::item::LocalTime;
@@ -73,7 +72,7 @@ impl Shots {
                 kind: kind(files),
                 taken: files
                     .first()
-                    .and_then(|lead| lead.modified)
+                    .and_then(SourceFile::time)
                     .map_or(LocalTime(0), blikk_media::local_time),
                 bytes: files.iter().map(|file| file.bytes).sum(),
                 state: if files.iter().all(|file| seen.has(file)) {
@@ -141,7 +140,7 @@ impl<'a> Seen<'a> {
     }
 
     fn has(&self, file: &SourceFile) -> bool {
-        let modified = file.modified.and_then(nanoseconds);
+        let modified = file.modified;
         let imported = self.imported.get(file.path.as_path());
         let imported = imported.is_some_and(
             |Imported {
@@ -174,27 +173,17 @@ const fn is_same_moment(one: i64, other: i64) -> bool {
     one.abs_diff(other) <= CLOCK_STEP
 }
 
-pub(crate) fn nanoseconds(time: SystemTime) -> Option<i64> {
-    match time.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(after) => i64::try_from(after.as_nanos()).ok(),
-        Err(before) => i64::try_from(before.duration().as_nanos())
-            .ok()
-            .map(|nanoseconds| -nanoseconds),
-    }
-}
-
 pub(crate) fn original(file: &SourceFile) -> Original {
     Original {
         path: file.path.clone(),
         bytes: file.bytes,
-        modified: file.modified.and_then(nanoseconds),
+        modified: file.modified,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::time::Duration;
 
     use blikk_core::item::ItemId;
     use blikk_library::reconcile::Stamp;
@@ -202,13 +191,13 @@ mod tests {
 
     use super::*;
 
-    const HOUR: u64 = 3600;
+    const HOUR: i64 = 3600;
 
-    fn file(path: &str, bytes: u64, seconds: u64) -> SourceFile {
+    fn file(path: &str, bytes: u64, seconds: i64) -> SourceFile {
         SourceFile {
             path: path.into(),
             bytes,
-            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)),
+            modified: Some(seconds * 1_000_000_000),
         }
     }
 

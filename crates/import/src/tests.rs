@@ -78,7 +78,7 @@ impl Phone {
         SourceFile {
             path: path.to_owned(),
             bytes: u64::try_from(self.files[path].len()).unwrap(),
-            modified: Some(SystemTime::UNIX_EPOCH + TAKEN),
+            modified: Some(i64::try_from(TAKEN.as_nanos()).unwrap()),
         }
     }
 }
@@ -251,25 +251,48 @@ fn a_file_that_grew_or_shrank_is_refused() {
 #[test]
 fn leftovers_of_a_killed_import_are_removed_and_nothing_else() {
     let notes = format!("{UNFINISHED}/notes.txt");
-    let partial = format!("{UNFINISHED}/12.jpg");
-    let library = Library::with(&[(&notes, "mine"), (&partial, "half")]);
+    let partial = format!("{UNFINISHED}/blikk-part-12.jpg");
+    let photo = format!("{UNFINISHED}/123.jpg");
+    let library = Library::with(&[(&notes, "mine"), (&photo, "mine"), (&partial, "half")]);
 
     Shelf::open(library.0.path()).unwrap();
 
-    assert_eq!(library.contents(), contents(&[(&notes, "mine")]));
+    assert_eq!(
+        library.contents(),
+        contents(&[(&notes, "mine"), (&photo, "mine")])
+    );
+}
+
+#[test]
+fn nothing_is_added_through_a_link() {
+    for is_outside in [true, false] {
+        let elsewhere = Library::with(&[("a.jpg", "sea")]);
+        let library = Library::with(&[("real/b.jpg", "lake")]);
+        let target = if is_outside {
+            elsewhere.0.path().to_owned()
+        } else {
+            library.0.path().join("real")
+        };
+        symlink(&target, library.0.path().join("trip")).unwrap();
+        for folder in ["trip", "trip/day"] {
+            let mut phone = Phone::with(&[("a.jpg", "sea")]);
+            assert!(library.import(&mut phone, folder, &[]).is_err());
+        }
+        assert_eq!(fs::read_dir(target).unwrap().count(), 1);
+    }
 }
 
 #[test]
 fn a_foreign_file_in_the_way_of_a_copy_is_left_alone() {
     let library = Library::with(&[("a.jpg", "old")]);
     let unfinished = Shelf::prepare(library.0.path()).unwrap();
-    symlink("../a.jpg", unfinished.join("0.jpg")).unwrap();
+    symlink("../a.jpg", unfinished.join("blikk-part-0.jpg")).unwrap();
     let mut phone = Phone::with(&[("b.jpg", "new")]);
 
     library.import(&mut phone, "trip", &[]).unwrap();
 
     assert_eq!(library.contents()["a.jpg"], "old");
-    assert!(unfinished.join("0.jpg").is_symlink());
+    assert!(unfinished.join("blikk-part-0.jpg").is_symlink());
 }
 
 #[test]

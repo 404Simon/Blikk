@@ -23,12 +23,13 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Address {
-    Drive(PathBuf),
+    Drive(#[serde(with = "blikk_core::raw")] PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opening {
     pub address: Address,
+    #[serde(with = "blikk_core::raw")]
     pub library: PathBuf,
 }
 
@@ -39,6 +40,7 @@ pub enum Order {
     Fetch(Vec<SourceFile>),
     Place {
         files: Vec<Placing>,
+        #[serde(with = "blikk_core::raw")]
         folder: PathBuf,
     },
     Cancel,
@@ -50,8 +52,8 @@ pub enum Report {
     Opened,
     Listed(Listing),
     Compared(Vec<Option<Fingerprint>>),
-    Fetched(Vec<PathBuf>),
-    Placed(Vec<PathBuf>),
+    Fetched(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
+    Placed(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
     Failed(Failure),
 }
 

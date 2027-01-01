@@ -1,6 +1,6 @@
 use std::io;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::LeftOut;
@@ -66,9 +66,22 @@ impl Error {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SourceFile {
+    #[serde(with = "blikk_core::raw")]
     pub path: PathBuf,
     pub bytes: u64,
-    pub modified: Option<SystemTime>,
+    pub modified: Option<i64>,
+}
+
+impl SourceFile {
+    pub fn time(&self) -> Option<SystemTime> {
+        let modified = self.modified?;
+        let distance = Duration::from_nanos(modified.unsigned_abs());
+        if modified < 0 {
+            SystemTime::UNIX_EPOCH.checked_sub(distance)
+        } else {
+            SystemTime::UNIX_EPOCH.checked_add(distance)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

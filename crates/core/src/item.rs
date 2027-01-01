@@ -59,8 +59,12 @@ pub struct Item {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Place {
-    Folder(PathBuf),
-    Drive { volume: String, folder: PathBuf },
+    Folder(#[serde(with = "crate::raw")] PathBuf),
+    Drive {
+        volume: String,
+        #[serde(with = "crate::raw")]
+        folder: PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

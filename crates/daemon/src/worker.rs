@@ -16,18 +16,24 @@ const NICENESS: i32 = 10;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Task {
-    Inspect(PathBuf),
+    Inspect(#[serde(with = "blikk_core::raw")] PathBuf),
     Draw {
+        #[serde(with = "blikk_core::raw")]
         file: PathBuf,
+        #[serde(with = "blikk_core::raw")]
         target: PathBuf,
     },
     Convert {
+        #[serde(with = "blikk_core::raw")]
         file: PathBuf,
+        #[serde(with = "blikk_core::raw")]
         target: PathBuf,
     },
     ExtractMotion {
+        #[serde(with = "blikk_core::raw")]
         file: PathBuf,
         start: u64,
+        #[serde(with = "blikk_core::raw")]
         target: PathBuf,
     },
 }

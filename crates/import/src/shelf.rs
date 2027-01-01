@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::source::{Error, Result, Source, SourceFile};
 
 pub const UNFINISHED: &str = ".blikk-import";
+const PART: &str = "blikk-part-";
 const CHUNK: usize = 1024 * 1024;
 const MOST_NAMES: usize = 10_000;
 
@@ -24,8 +25,11 @@ type Hash = [u8; 32];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placing {
+    #[serde(with = "blikk_core::raw")]
     pub fetched: PathBuf,
+    #[serde(with = "blikk_core::raw")]
     pub name: OsString,
+    #[serde(with = "blikk_core::raw")]
     pub twins: Vec<PathBuf>,
 }
 
@@ -90,7 +94,8 @@ impl Shelf {
             let is_ours = path
                 .file_stem()
                 .and_then(OsStr::to_str)
-                .is_some_and(|stem| stem.parse::<u64>().is_ok());
+                .and_then(|stem| stem.strip_prefix(PART))
+                .is_some_and(|number| number.parse::<u64>().is_ok());
             if is_ours && entry.file_type()?.is_file() {
                 fs::remove_file(path)?;
             }
@@ -120,7 +125,7 @@ impl Shelf {
 
     fn create_partial(&mut self, file: &SourceFile) -> Result<(PathBuf, File)> {
         loop {
-            let mut path = self.unfinished.join(self.next.to_string());
+            let mut path = self.unfinished.join(format!("{PART}{}", self.next));
             if let Some(extension) = file.path.extension() {
                 path.set_extension(extension);
             }
@@ -291,7 +296,7 @@ fn receive(
     if received != file.bytes {
         return Err(Error::Changed);
     }
-    if let Some(modified) = file.modified {
+    if let Some(modified) = file.time() {
         target
             .set_times(FileTimes::new().set_modified(modified))
             .map_err(Error::unwritable)?;
@@ -320,16 +325,19 @@ fn hash_of(path: &Path) -> io::Result<Hash> {
 }
 
 fn create_folder(root: &Path, folder: &Path) -> io::Result<()> {
-    if folder == root || folder.is_dir() {
+    if folder == root {
         return Ok(());
     }
     let parent = folder.parent().unwrap_or(root);
     create_folder(root, parent)?;
     match fs::create_dir(folder) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-        _ => {}
+        Ok(()) => File::open(parent)?.sync_all(),
+        Err(_) if fs::symlink_metadata(folder).is_ok_and(|known| known.is_dir()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(io::ErrorKind::NotADirectory.into())
+        }
+        Err(error) => Err(error),
     }
-    File::open(parent)?.sync_all()
 }
 
 fn add(from: &Path, to: &Path) -> io::Result<bool> {

@@ -349,7 +349,7 @@ fn taken(hub: &Hub, files: &[SourceFile], fetched: &[PathBuf]) -> LocalTime {
         Some(Outcome::Inspected(inspection)) => inspection.taken,
         Some(Outcome::Written | Outcome::Failed(_)) | None => files
             .first()
-            .and_then(|lead| lead.modified)
+            .and_then(SourceFile::time)
             .map_or(LocalTime(0), blikk_media::local_time),
     }
 }
