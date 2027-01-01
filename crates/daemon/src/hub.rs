@@ -12,6 +12,7 @@ use blikk_core::item::{
 use blikk_core::paths::Paths;
 use blikk_core::protocol::{Event, Frame, Opened, Request, Response, Snapshot};
 use blikk_core::timeline::{Change, Timeline};
+use blikk_import::phone::Connected;
 use blikk_library::class::Class;
 use blikk_library::reconcile::{Known, Plan};
 use blikk_library::scope::Scopes;
@@ -41,6 +42,8 @@ pub(crate) enum Error {
     NoName,
     #[error("this photo is gone")]
     Gone,
+    #[error("this device is not connected")]
+    Disconnected,
     #[error("connect the drive to open this photo")]
     Offline,
     #[error("connect the drive of this library first")]
@@ -77,6 +80,7 @@ pub(crate) struct State {
     pub(crate) libraries: Vec<Library>,
     albums: Vec<Album>,
     removable: Vec<Drive>,
+    phones: Vec<Connected>,
     new_drives: Vec<Drive>,
     pub(crate) sources: Vec<Source>,
     pub(crate) session: Option<Arc<Session>>,
@@ -102,6 +106,7 @@ impl Hub {
             libraries: store.libraries()?.into_iter().map(library).collect(),
             albums: store.albums()?,
             removable: Vec::new(),
+            phones: Vec::new(),
             new_drives: Vec::new(),
             sources: Vec::new(),
             session: None,
@@ -171,6 +176,12 @@ impl Hub {
             .collect();
         state.refresh_sources();
         state.refresh_drives()
+    }
+
+    pub(crate) fn set_phones(&self, phones: &[Connected]) {
+        let mut state = self.state();
+        state.phones = phones.to_vec();
+        state.refresh_sources();
     }
 
     fn ignore_drive(&self, volume: &str) -> Result<(), Error> {
@@ -415,9 +426,9 @@ impl Hub {
             return Ok(file.to_owned());
         }
         let target = self.cached(cache::DISPLAY, id, files, "jpg");
-        self.produce(target, |target| Task::Convert {
-            file: file.to_owned(),
-            target,
+        self.produce(target, |target| {
+            let file = file.to_owned();
+            self.perform(Task::Convert { file, target })
         })
     }
 
@@ -435,10 +446,12 @@ impl Hub {
             return Ok(None);
         };
         let target = self.cached(cache::MOTION, id, files, "mp4");
-        self.produce(target, |target| Task::ExtractMotion {
-            file: file.to_owned(),
-            start,
-            target,
+        self.produce(target, |target| {
+            self.perform(Task::ExtractMotion {
+                file: file.to_owned(),
+                start,
+                target,
+            })
         })
         .map(Some)
     }
@@ -453,7 +466,7 @@ impl Hub {
     pub(crate) fn produce(
         &self,
         target: PathBuf,
-        task: impl FnOnce(PathBuf) -> Task,
+        make: impl FnOnce(PathBuf) -> Result<(), Error>,
     ) -> Result<PathBuf, Error> {
         let producing = self.producing();
         let mut producing = self
@@ -465,11 +478,15 @@ impl Hub {
         }
         producing.insert(target.clone());
         drop(producing);
-        let outcome = self.pool.run(task(target.clone()));
+        let result = make(target.clone());
         self.producing().remove(&target);
         self.produced.notify_all();
-        match outcome {
-            Outcome::Written | Outcome::Inspected(_) => Ok(target),
+        result.map(|()| target)
+    }
+
+    pub(crate) fn perform(&self, task: Task) -> Result<(), Error> {
+        match self.pool.run(task) {
+            Outcome::Written | Outcome::Inspected(_) => Ok(()),
             Outcome::Failed(reason) => Err(Error::Unreadable(reason)),
         }
     }
@@ -501,6 +518,11 @@ impl State {
         self.tell(Event::Libraries(self.libraries.clone()));
     }
 
+    pub(crate) fn phone(&self, id: &str) -> Option<u64> {
+        let phone = self.phones.iter().find(|phone| phone.id == id)?;
+        Some(phone.location)
+    }
+
     fn known_volumes(&self) -> HashSet<String> {
         self.libraries
             .iter()
@@ -512,16 +534,19 @@ impl State {
     }
 
     fn refresh_sources(&mut self) {
-        let sources: Vec<_> = self
-            .removable
-            .iter()
-            .map(|drive| Source {
-                device: Device::Drive {
-                    volume: drive.volume.clone(),
-                },
-                name: drive.name.clone(),
-            })
-            .collect();
+        let phones = self.phones.iter().map(|phone| Source {
+            device: Device::Phone {
+                id: phone.id.clone(),
+            },
+            name: phone.name.clone(),
+        });
+        let drives = self.removable.iter().map(|drive| Source {
+            device: Device::Drive {
+                volume: drive.volume.clone(),
+            },
+            name: drive.name.clone(),
+        });
+        let sources: Vec<_> = phones.chain(drives).collect();
         if sources != self.sources {
             self.sources.clone_from(&sources);
             self.tell(Event::Sources(sources));

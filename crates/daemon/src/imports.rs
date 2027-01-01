@@ -1,6 +1,7 @@
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout};
@@ -18,11 +19,12 @@ use blikk_core::protocol::{Copy, Event};
 use blikk_import::process::{self, Address, Failure, Opening, Remote};
 use blikk_import::shelf::Placing;
 use blikk_import::source::SourceFile;
+use blikk_library::class::Class;
 use blikk_library::imports::{self, Copied, Imported, Queued};
 use blikk_library::reconcile::Known;
 use blikk_library::scan::scan;
 use blikk_library::scope::Scopes;
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use data_encoding::HEXLOWER;
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
@@ -50,10 +52,16 @@ pub(crate) struct Session {
     is_watched: AtomicBool,
     listed: OnceLock<Listed>,
     importer: Mutex<Option<Child>>,
+    previews: Mutex<Vec<Wanted>>,
+}
+
+struct Wanted {
+    file: SourceFile,
+    content: Sender<Result<Vec<u8>, Failure>>,
 }
 
 struct Listed {
-    root: PathBuf,
+    address: Address,
     shots: Shots,
 }
 
@@ -152,14 +160,34 @@ impl Session {
         if let Err(end) = self.serve(hub, wakes) {
             hub.state().end_import(self, end);
         }
+        self.previews().clear();
         self.stop(GRACE);
     }
 
     fn serve(self: &Arc<Self>, hub: &Hub, wakes: &Receiver<()>) -> Result<(), End> {
-        let folder = self.folder(hub)?;
-        let mut importer = self.start(hub, Address::Drive(folder.clone()))?;
-        self.list(hub, folder, &mut importer)?;
+        let address = self.address(hub)?;
+        let mut importer = self.start(hub, address.clone())?;
+        importer
+            .wait_until_unlocked(&mut |_| {
+                hub.change_import(self, |import| import.stage = Stage::Locked);
+                unless(!self.is_watched.load(Ordering::Relaxed))
+            })
+            .map_err(End::of_listing)?;
+        self.list(hub, address, &mut importer)?;
         loop {
+            if let Some(wanted) = self.next_preview() {
+                let content = importer.preview(wanted.file);
+                let end = content
+                    .as_ref()
+                    .err()
+                    .filter(|failure| failure.ends_the_import)
+                    .cloned();
+                drop(wanted.content.send(content));
+                if let Some(end) = end {
+                    return Err(end.into());
+                }
+                continue;
+            }
             match hub.next_step(self)? {
                 Step::Copy { queued, stops } => self.copy(hub, &mut importer, &queued, stops)?,
                 Step::Wait => wakes.recv().map_err(io::Error::other)?,
@@ -181,28 +209,50 @@ impl Session {
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.stamp.bytes)
     }
 
-    fn folder(&self, hub: &Hub) -> Result<PathBuf, End> {
-        let drives = hub.drives.as_ref().ok_or(drives::Error::Gone)?;
+    fn previews(&self) -> MutexGuard<'_, Vec<Wanted>> {
+        self.previews.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn next_preview(&self) -> Option<Wanted> {
+        let mut previews = self.previews();
+        if !self.is_watched.load(Ordering::Relaxed) {
+            previews.clear();
+        }
+        previews.pop()
+    }
+
+    fn address(&self, hub: &Hub) -> Result<Address, End> {
         match &self.import.device {
-            Device::Drive { volume } => Ok(drives.open(volume)?),
+            Device::Drive { volume } => {
+                let drives = hub.drives.as_ref().ok_or(drives::Error::Gone)?;
+                Ok(Address::Drive(drives.open(volume)?))
+            }
+            Device::Phone { id } => {
+                let location = hub.state().phone(id).ok_or(Error::Disconnected)?;
+                Ok(Address::Phone { location })
+            }
         }
     }
 
-    fn is_still_at(&self, hub: &Hub, root: &Path) -> bool {
-        let Some(drives) = &hub.drives else {
-            return false;
-        };
-        match &self.import.device {
-            Device::Drive { volume } => {
-                matches!(drives.folder_of(volume), Ok(Some(folder)) if folder == root)
+    fn is_still_at(&self, hub: &Hub, address: &Address) -> bool {
+        let now = match &self.import.device {
+            Device::Drive { volume } => hub
+                .drives
+                .as_ref()
+                .and_then(|drives| drives.folder_of(volume).ok()?)
+                .map(Address::Drive),
+            Device::Phone { id } => {
+                let location = hub.state().phone(id);
+                location.map(|location| Address::Phone { location })
             }
-        }
+        };
+        now.as_ref() == Some(address)
     }
 
     fn list(
         self: &Arc<Self>,
         hub: &Hub,
-        root: PathBuf,
+        address: Address,
         importer: &mut Importer,
     ) -> Result<(), End> {
         hub.change_import(self, |import| import.stage = Stage::Listing { found: 0 });
@@ -215,7 +265,7 @@ impl Session {
         hub.change_import(self, |import| import.left_out = listing.left_out);
         let shots = Shots::group(listing.files);
         self.recognise(hub, &shots, importer)?;
-        let listed = self.listed.get_or_init(|| Listed { root, shots });
+        let listed = self.listed.get_or_init(|| Listed { address, shots });
         hub.show_shots(self, &listed.shots)?;
         Ok(())
     }
@@ -284,7 +334,7 @@ impl Session {
             }
             Err(failure) if failure.is_cancelled => Ok(()),
             Err(failure) if failure.ends_the_import => Err(failure.into()),
-            Err(_) if !self.is_still_at(hub, &listed.root) => Err(self.disconnected()),
+            Err(_) if !self.is_still_at(hub, &listed.address) => Err(self.disconnected()),
             Err(failure) => {
                 tracing::warn!(
                     "could not import {}: {}",
@@ -402,6 +452,15 @@ fn preview_name(device: &Device, file: &SourceFile) -> String {
     HEXLOWER.encode(&hash.finalize())
 }
 
+fn preview_extension(file: &SourceFile) -> OsString {
+    let mut suffix = OsString::from(".");
+    suffix.push(match Class::of(&file.path) {
+        Some(Class::Photo | Class::Raw) => file.path.extension().unwrap_or_default(),
+        Some(Class::Video) | None => OsStr::new("jpg"),
+    });
+    suffix
+}
+
 fn free_space(root: &Path) -> io::Result<u64> {
     let volume = rustix::fs::statvfs(root)?;
     Ok(volume.f_bavail.saturating_mul(volume.f_frsize))
@@ -441,7 +500,7 @@ impl Hub {
             return Err(Error::LibraryEmpty);
         }
         let mut state = hub.state();
-        let source = state.source(&device).ok_or(drives::Error::Gone)?;
+        let source = state.source(&device).ok_or(Error::Disconnected)?;
         let import = imports::Import { library, device };
         if let (Some(session), Some(open)) = (&state.session, &state.import) {
             let is_used = session.is_watched.load(Ordering::Relaxed) || open.copying.is_some();
@@ -463,6 +522,7 @@ impl Hub {
             is_watched: AtomicBool::new(true),
             listed: OnceLock::new(),
             importer: Mutex::default(),
+            previews: Mutex::default(),
         });
         let replaced = state.session.replace(Arc::clone(&session));
         if let Some(replaced) = &replaced {
@@ -595,10 +655,39 @@ impl Hub {
         let folder = self.paths.cache.join(cache::IMPORT);
         fs::create_dir_all(&folder)?;
         let name = preview_name(&session.import.device, lead);
-        self.produce(folder.join(format!("{name}.jpg")), |target| Task::Draw {
-            file: listed.root.join(&lead.path),
-            target,
+        let target = folder.join(format!("{name}.jpg"));
+        self.produce(target, |target| match &listed.address {
+            Address::Drive(root) => self.perform(Task::Draw {
+                file: root.join(&lead.path),
+                target,
+            }),
+            Address::Phone { .. } => {
+                let content = self.fetch_preview(&session, lead)?;
+                let mut file = tempfile::Builder::new()
+                    .suffix(&preview_extension(lead))
+                    .tempfile_in(&folder)?;
+                file.write_all(&content)?;
+                self.perform(Task::Draw {
+                    file: file.path().to_owned(),
+                    target,
+                })
+            }
         })
+    }
+
+    fn fetch_preview(&self, session: &Arc<Session>, file: &SourceFile) -> Result<Vec<u8>, Error> {
+        let (content, fetched) = bounded(1);
+        {
+            let state = self.state();
+            if !state.is_open(session) {
+                return Err(Error::NoImport);
+            }
+            let file = file.clone();
+            session.previews().push(Wanted { file, content });
+        }
+        session.wake();
+        let content = fetched.recv().map_err(|_closed| Error::NoImport)?;
+        content.map_err(|failure| Error::Unreadable(failure.reason))
     }
 
     pub(crate) fn copy(&self, copy: Copy) -> Result<(), Error> {

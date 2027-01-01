@@ -1,8 +1,9 @@
-use blikk_core::import::{Device, Source};
+use blikk_core::import::Source;
 use blikk_core::item::{Library, Place, Presence, Progress};
 use rune::{El, ScrollSpec, Spring, Tx, col, el, row, text};
 
 use crate::icons::Icon;
+use crate::importing::icon_of;
 use crate::numbers::share;
 use crate::shell::Scene;
 use crate::state::{Route, State};
@@ -230,7 +231,6 @@ fn progress_note(p: &Palette, what: &str, done: u64, total: u64, share: f32) -> 
 }
 
 fn source_entry(s: &State, p: &Palette, source: &Source, index: usize, is_open: bool) -> El {
-    let Device::Drive { .. } = &source.device;
     let import = s.importing.import.as_ref();
     let copying = import
         .filter(|import| import.source.device == source.device)
@@ -247,7 +247,7 @@ fn source_entry(s: &State, p: &Palette, source: &Source, index: usize, is_open: 
     let key = format!("source-{index}");
     link(
         p,
-        Icon::Import,
+        icon_of(&source),
         &source.name,
         &key,
         is_current,

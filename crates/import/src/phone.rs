@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -6,20 +7,74 @@ use std::time::Duration;
 use blikk_core::fingerprint::Fingerprint;
 use blikk_library::class::{Class, kind};
 use blikk_library::scan::is_hidden;
-use futures_executor::block_on;
+use futures_executor::{block_on, block_on_stream};
 use jiff::civil;
 use jiff::tz::TimeZone;
 use mtp_rs::mtp::{
-    ByteRange, DateTime, Error as MtpError, FileDownload, MtpDevice, ObjectHandle, ObjectInfo,
-    Storage,
+    ByteRange, DateTime, Error as MtpError, FileDownload, HotplugEvent, MtpDevice, MtpDeviceInfo,
+    ObjectHandle, ObjectInfo, Storage, watch_devices,
 };
 
+#[cfg(feature = "emulator")]
+use crate::emulator;
 use crate::source::{Error, Listing, Result, Source, SourceFile};
 
+const APPLE: u16 = 0x05ac;
 const SECOND: i64 = 1_000_000_000;
 const PRIVATE: [&str; 2] = ["Android/data", "Android/obb"];
 const CANCEL_WITHIN: Duration = Duration::from_secs(5);
 const LARGEST_PREVIEW: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connected {
+    pub id: String,
+    pub name: String,
+    pub location: u64,
+}
+
+impl From<MtpDeviceInfo> for Connected {
+    fn from(device: MtpDeviceInfo) -> Self {
+        let serial = device.serial_number.unwrap_or_default();
+        let name = [device.product, device.manufacturer]
+            .into_iter()
+            .flatten()
+            .map(|name| name.replace('_', " ").trim().to_owned())
+            .find(|name| !name.is_empty());
+        Self {
+            id: format!("{:04x}:{serial}", device.vendor_id),
+            name: name.unwrap_or_else(|| "Phone".to_owned()),
+            location: device.location_id,
+        }
+    }
+}
+
+pub fn watch(on_change: &mut dyn FnMut(&[Connected])) -> Result<Infallible> {
+    #[cfg(feature = "emulator")]
+    return emulator::watch(&mut |phone| on_change(phone.map(Connected::from).as_slice()));
+    #[cfg(not(feature = "emulator"))]
+    follow(on_change)
+}
+
+#[cfg_attr(
+    feature = "emulator",
+    expect(dead_code, reason = "emulated phones have no USB port")
+)]
+fn follow(on_change: &mut dyn FnMut(&[Connected])) -> Result<Infallible> {
+    let mut connected = Vec::<Connected>::new();
+    for event in block_on_stream(watch_devices().map_err(explain)?) {
+        match event {
+            HotplugEvent::Arrived(device) if device.vendor_id != APPLE => {
+                connected.push(device.into());
+            }
+            HotplugEvent::Arrived(_) => {}
+            HotplugEvent::Left(device) => {
+                connected.retain(|phone| phone.location != device.location_id);
+            }
+        }
+        on_change(&connected);
+    }
+    Err(Error::Disconnected)
+}
 
 pub struct Phone {
     device: MtpDevice,
@@ -41,6 +96,8 @@ struct Folder {
 
 impl Phone {
     pub fn open(location: u64) -> Result<Self> {
+        #[cfg(feature = "emulator")]
+        emulator::plug_in_again();
         let device = block_on(MtpDevice::open_by_location(location)).map_err(explain)?;
         Ok(Self {
             device,

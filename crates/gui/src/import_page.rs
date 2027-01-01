@@ -10,7 +10,7 @@ use crate::dialogs::Dialog;
 use crate::grid::{self, Tiled};
 use crate::icons::Icon;
 use crate::import_dialog;
-use crate::importing::with_failed;
+use crate::importing::{icon_of, with_failed};
 use crate::layout::Tile;
 use crate::numbers::{counted, grouped, share};
 use crate::photos::sizes;
@@ -246,13 +246,19 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
     match stage {
         Stage::Connecting | Stage::Ready | Stage::Closed => message(
             p,
-            Icon::Import,
+            icon_of(source),
             &format!("Connecting to {name}"),
             "This takes a moment.",
         ),
+        Stage::Locked => message(
+            p,
+            icon_of(source),
+            &format!("Unlock {name}"),
+            "If it is unlocked, tap its USB notification and choose “File transfer”.",
+        ),
         Stage::Listing { found } => message(
             p,
-            Icon::Import,
+            icon_of(source),
             &format!("Looking for photos on {name}"),
             &if *found > 0 {
                 format!("{} found so far", grouped(found))
@@ -262,7 +268,7 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
         ),
         Stage::Comparing { done, total } => message(
             p,
-            Icon::Import,
+            icon_of(source),
             "Looking for what you already have",
             &format!("{} of {} compared", grouped(done), grouped(total)),
         ),

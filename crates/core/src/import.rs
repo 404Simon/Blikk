@@ -9,12 +9,14 @@ use crate::item::{AlbumId, LibraryId, LocalTime};
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Device {
     Drive { volume: String },
+    Phone { id: String },
 }
 
 impl Display for Device {
     fn fmt(&self, formatter: &mut Formatter) -> fmt::Result {
         match self {
             Self::Drive { volume } => write!(formatter, "drive:{volume}"),
+            Self::Phone { id } => write!(formatter, "phone:{id}"),
         }
     }
 }
@@ -62,6 +64,7 @@ pub struct Shot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
     Connecting,
+    Locked,
     Listing { found: u64 },
     Comparing { done: u64, total: u64 },
     Ready,

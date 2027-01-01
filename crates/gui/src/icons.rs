@@ -41,6 +41,7 @@ icons! {
     Live => LuCircleDot,
     Mute => LuVolumeX,
     Pause => LuPause,
+    Phone => LuSmartphone,
     Photos => LuImages,
     Play => LuPlay,
     Plus => LuPlus,

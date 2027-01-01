@@ -13,6 +13,7 @@ use blikk_core::item::{Album, Drive, Item, Library, LibraryId, Presence, Thumbna
 use blikk_core::paths::Paths;
 use blikk_core::protocol::{Event, Request, Response};
 use blikk_core::timeline::Timeline;
+use blikk_import::emulator::PHONE;
 use image::{Rgb, RgbImage};
 use tempfile::TempDir;
 
@@ -173,6 +174,10 @@ impl Bench {
         }
     }
 
+    pub(crate) fn phone(&self) -> PathBuf {
+        self.home.path().join("phone")
+    }
+
     pub(crate) fn launch(mut self) -> Self {
         self.service = Some(self.spawn());
         self
@@ -294,6 +299,7 @@ fn launch(program: &Path, root: &Path, paths: &Paths, bus: &Path) -> Child {
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_CACHE_HOME", root.join("cache"))
         .env("XDG_RUNTIME_DIR", root.join("runtime"))
+        .env(PHONE, root.join("phone"))
         .env(
             "DBUS_SYSTEM_BUS_ADDRESS",
             format!("unix:path={}", bus.display()),

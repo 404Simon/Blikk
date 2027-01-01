@@ -8,6 +8,7 @@ use blikk_core::protocol::{Request, Response};
 use rune::Tx;
 
 use crate::dialogs::Dialog;
+use crate::icons::Icon;
 use crate::numbers::grouped;
 use crate::pictures::{Picture, Pictures};
 use crate::selection::Selection;
@@ -108,7 +109,14 @@ pub(crate) fn with_failed(copied: String, import: &Import) -> String {
 fn is_on(library: &Library, device: &Device) -> bool {
     match (&library.place, device) {
         (Place::Drive { volume, .. }, Device::Drive { volume: source }) => volume == source,
-        (Place::Folder(_), Device::Drive { .. }) => false,
+        (Place::Folder(_), Device::Drive { .. }) | (_, Device::Phone { .. }) => false,
+    }
+}
+
+pub(crate) const fn icon_of(source: &Source) -> Icon {
+    match source.device {
+        Device::Drive { .. } => Icon::Import,
+        Device::Phone { .. } => Icon::Phone,
     }
 }
 
@@ -141,8 +149,9 @@ impl State {
     pub(crate) fn import_into(&mut self, source: Source, library: LibraryId, tx: &mut Tx) {
         self.preferences.set_import_library(library);
         let device = source.device.clone();
-        let Device::Drive { volume } = &device;
-        self.put_off.insert(volume.clone());
+        if let Device::Drive { volume } = &device {
+            self.put_off.insert(volume.clone());
+        }
         self.importing.opening = Some(source);
         self.importing.openings += 1;
         let opening = self.importing.openings;
@@ -191,7 +200,11 @@ impl State {
                 let outcome = with_failed(copied, import);
                 self.toast(format!("The import from {name} is done, {outcome}"), tx);
             }
-            Stage::Connecting | Stage::Listing { .. } | Stage::Comparing { .. } | Stage::Ready => {}
+            Stage::Connecting
+            | Stage::Locked
+            | Stage::Listing { .. }
+            | Stage::Comparing { .. }
+            | Stage::Ready => {}
         }
     }
 

@@ -5,6 +5,7 @@ mod hub;
 mod imports;
 mod keeper;
 mod launcher;
+mod phones;
 mod pool;
 mod server;
 mod shots;
@@ -94,6 +95,7 @@ fn serve_confined(paths: Paths, server: Server, launcher: Launcher) -> Result<()
     volumes::watch(&hub)?;
     Hub::keep_libraries(&hub)?;
     drives::watch(&hub);
+    phones::watch(&hub);
     server.run(&hub)?;
     Ok(())
 }

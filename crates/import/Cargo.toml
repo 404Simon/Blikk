@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+emulator = ["mtp-rs/virtual-device"]
+
 [dependencies]
 blikk-core.workspace = true
 blikk-library.workspace = true

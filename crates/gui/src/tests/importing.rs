@@ -149,6 +149,8 @@ fn every_step_of_an_import_is_accessible_and_fits_the_window() {
     let problems = all_problems(|size, dark, check| {
         let mut bench = open_at(size, dark);
         check(&bench, "connecting");
+        bench.tell(Event::Import(Some(import(Stage::Locked))));
+        check(&bench, "locked");
         bench.tell(Event::Import(Some(import(Stage::Listing { found: 1200 }))));
         check(&bench, "listing");
         let comparing = Stage::Comparing {
@@ -233,6 +235,38 @@ fn a_new_drive_leads_to_its_import() {
 }
 
 #[test]
+fn a_locked_phone_asks_to_be_unlocked() {
+    let phone = Source {
+        device: Device::Phone {
+            id: "18d1:1".to_owned(),
+        },
+        name: "Pixel 8".to_owned(),
+    };
+    let mut bench = Bench::new(
+        SIZE,
+        true,
+        Snapshot {
+            sources: vec![phone.clone()],
+            ..snapshot(photos(3, 3))
+        },
+    );
+    bench.click("go-source-0");
+    let request = Request::OpenImport {
+        device: phone.device.clone(),
+        library: LibraryId(1),
+    };
+    assert_eq!(order(&mut bench), request);
+    let locked = Import {
+        source: phone,
+        ..import(Stage::Locked)
+    };
+    bench.tell(Event::Import(Some(locked)));
+    bench.answer(Ok(Response::Done));
+
+    assert!(bench.shows("Unlock Pixel 8"));
+}
+
+#[test]
 fn a_drive_is_not_offered_while_it_is_imported_from() {
     let bench = listed();
     assert!(!bench.has("drive"));
@@ -240,7 +274,7 @@ fn a_drive_is_not_offered_while_it_is_imported_from() {
 
 #[test]
 fn a_drive_is_not_imported_into_itself() {
-    let Device::Drive { volume } = camera().device;
+    let volume = drive("CANON").volume;
     let mut on_camera = library(1, Presence::Online);
     on_camera.place = blikk_core::item::Place::Drive {
         volume,
