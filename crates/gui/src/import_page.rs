@@ -169,7 +169,10 @@ pub(crate) fn view(scene: &Scene) -> El {
     };
     let heading = heading(s, p, source);
     let over = if is_ready(s) {
-        s.importing.shown.is_empty().then(|| nothing_new(p, source))
+        s.importing
+            .shown
+            .is_empty()
+            .then(|| nothing_left(s, p, source))
     } else {
         Some(before_ready(s, p, source))
     };
@@ -196,16 +199,24 @@ fn message(p: &Palette, icon: Icon, title: &str, note: &str) -> El {
         .child(text(note).font(theme::BODY).color(p.soft).wrap())
 }
 
-fn nothing_new(p: &Palette, source: &Source) -> El {
-    message(
-        p,
-        Icon::Check,
-        "Nothing new to import",
-        &format!(
-            "Every photo and video on {} is already imported.",
-            source.name
-        ),
-    )
+fn nothing_left(s: &State, p: &Palette, source: &Source) -> El {
+    let name = &source.name;
+    let is_waiting = s.importing.count(|state| *state == ShotState::Waiting) > 0;
+    if is_waiting {
+        message(
+            p,
+            Icon::Import,
+            "Nothing left to choose",
+            &format!("Keep {name} connected until everything is copied."),
+        )
+    } else {
+        message(
+            p,
+            Icon::Check,
+            "Nothing new to import",
+            &format!("Every photo and video on {name} is already imported."),
+        )
+    }
 }
 
 fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
@@ -286,7 +297,9 @@ fn heading(s: &State, p: &Palette, source: &Source) -> El {
 }
 
 fn tools(s: &State, p: &Palette, source: &Source, new: usize) -> El {
-    let known = s.importing.count(|state| *state == ShotState::Known);
+    let known = s
+        .importing
+        .count(|state| matches!(state, ShotState::Known | ShotState::Copied));
     let has_known = s.importing.has_known;
     let all = (new > 0).then(|| {
         let label = format!("Import all {} new", grouped(&new));

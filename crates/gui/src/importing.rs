@@ -56,7 +56,7 @@ impl Importing {
 
     fn show(&mut self) {
         let has_known = self.has_known;
-        let is_shown = |shot: &&Shot| has_known || shot.state != ShotState::Known;
+        let is_shown = |shot: &&Shot| has_known || shot.state.can_be_copied();
         self.shown = self.shots.iter().filter(is_shown).cloned().collect();
         self.selection.keep_shown(&self.shown);
     }
@@ -71,15 +71,19 @@ impl Importing {
         self.show();
     }
 
-    fn set_states(&mut self, states: Vec<(ShotId, ShotState)>) {
+    fn set_states(&mut self, states: Vec<(ShotId, ShotState)>) -> bool {
         let states: HashMap<_, _> = states.into_iter().collect();
-        for shot in self.shots.iter_mut().chain(&mut self.shown) {
+        let mut has_moved = false;
+        for shot in &mut self.shots {
             if let Some(state) = states.get(&shot.id) {
+                has_moved |= shot.state.can_be_copied() != state.can_be_copied();
                 shot.state.clone_from(state);
             }
         }
         let fixed = states.iter().filter(|(_, state)| !state.can_be_copied());
         self.selection.drop_all(fixed.map(|(id, _)| *id));
+        self.show();
+        has_moved && !self.has_known
     }
 }
 
@@ -178,8 +182,10 @@ impl State {
         self.follow_shots(tx);
     }
 
-    pub(crate) fn set_shot_states(&mut self, states: Vec<(ShotId, ShotState)>) {
-        self.importing.set_states(states);
+    pub(crate) fn set_shot_states(&mut self, states: Vec<(ShotId, ShotState)>, tx: &mut Tx) {
+        if self.importing.set_states(states) {
+            self.follow_shots(tx);
+        }
     }
 
     pub(crate) fn show_known_shots(&mut self, has_known: bool, tx: &mut Tx) {

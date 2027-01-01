@@ -115,7 +115,7 @@ fn choose_folder(bench: &mut Bench, folder: &str) {
     assert_eq!(order(bench), request);
 }
 
-fn chosen(folder: &str) -> Folder {
+fn chosen_folder(folder: &str) -> Folder {
     PathBuf::from(folder).try_into().unwrap()
 }
 
@@ -152,7 +152,7 @@ fn every_step_of_an_import_is_accessible_and_fits_the_window() {
         check(&bench, "import dialog");
         bench.click("one-folder");
         choose_folder(&mut bench, "Trips/Norway");
-        bench.answer(Ok(Response::FolderChosen(chosen("Trips/Norway"))));
+        bench.answer(Ok(Response::FolderChosen(chosen_folder("Trips/Norway"))));
         bench.reveal("to-album");
         bench.click("to-album");
         check(&bench, "folder and album");
@@ -268,6 +268,60 @@ fn everything_new_goes_into_a_folder_for_each_day() {
 }
 
 #[test]
+fn what_was_imported_makes_room_for_what_is_still_missing() {
+    let mut bench = listed();
+    assert!(bench.shows("6 new"));
+    for (chosen, left) in [([1, 2], "4 new"), ([0, 5], "2 new")] {
+        bench.click(&format!("check-{}", chosen[0]));
+        bench.click(&format!("shot-{}", chosen[1]));
+        bench.click("import-selected");
+        bench.click("one-folder");
+        choose_folder(&mut bench, "Cat");
+        bench.answer(Ok(Response::FolderChosen(chosen_folder("Cat"))));
+        bench.click("confirm");
+        assert_eq!(copy_of(&mut bench).shots, ids(chosen));
+        bench.answer(Ok(Response::Done));
+        for state in [ShotState::Waiting, ShotState::Copied] {
+            let states = ids(chosen).into_iter().map(|id| (id, state.clone()));
+            bench.tell(Event::ShotStates(states.collect()));
+            assert!(bench.shows(left));
+            assert!(!bench.has("selection-bar"));
+            assert!(!bench.has(&format!("shot-{}", chosen[0])));
+        }
+    }
+    assert!(bench.has("shot-3") && bench.has("shot-4"));
+}
+
+#[test]
+fn a_shot_that_was_not_copied_comes_back() {
+    let mut bench = listed();
+    for state in [
+        ShotState::New,
+        ShotState::Failed("it is damaged".to_owned()),
+    ] {
+        bench.tell(Event::ShotStates(vec![(ShotId(3), ShotState::Waiting)]));
+        assert!(!bench.has("shot-3"));
+        bench.tell(Event::ShotStates(vec![(ShotId(3), state)]));
+        assert!(bench.has("shot-3"));
+    }
+}
+
+#[test]
+fn nothing_is_called_imported_before_it_is_copied() {
+    let mut bench = listed();
+    let all = |state: &ShotState| {
+        ids(0..10)
+            .into_iter()
+            .map(|id| (id, state.clone()))
+            .collect()
+    };
+    bench.tell(Event::ShotStates(all(&ShotState::Waiting)));
+    assert!(bench.shows("Keep CANON connected until everything is copied."));
+    bench.tell(Event::ShotStates(all(&ShotState::Copied)));
+    assert!(bench.shows("Every photo and video on CANON is already imported."));
+}
+
+#[test]
 fn chosen_shots_go_into_a_picked_folder_and_a_new_album() {
     let mut bench = listed();
     bench.click("check-4");
@@ -276,7 +330,7 @@ fn chosen_shots_go_into_a_picked_folder_and_a_new_album() {
     bench.click("import-selected");
     bench.click("one-folder");
     choose_folder(&mut bench, "Trips/Oslo");
-    bench.answer(Ok(Response::FolderChosen(chosen("Trips/Oslo"))));
+    bench.answer(Ok(Response::FolderChosen(chosen_folder("Trips/Oslo"))));
     assert!(bench.shows("Library 1/Trips/Oslo"));
     bench.click("to-album");
     bench.write("Oslo");
@@ -285,7 +339,7 @@ fn chosen_shots_go_into_a_picked_folder_and_a_new_album() {
 
     let copy = copy_of(&mut bench);
     assert_eq!(copy.shots, ids([2, 4]));
-    assert_eq!(copy.folder, Some(chosen("Trips/Oslo")));
+    assert_eq!(copy.folder, Some(chosen_folder("Trips/Oslo")));
     assert_eq!(copy.album, Some(AlbumChoice::New("Oslo".to_owned())));
 }
 
@@ -314,7 +368,7 @@ fn another_folder_or_none_can_be_picked_later() {
     for folder in ["Trips/Rome", "Trips/Norway"] {
         bench.click("one-folder");
         choose_folder(&mut bench, folder);
-        bench.answer(Ok(Response::FolderChosen(chosen(folder))));
+        bench.answer(Ok(Response::FolderChosen(chosen_folder(folder))));
         assert!(bench.shows(folder));
     }
     bench.click("by-day");

@@ -161,7 +161,7 @@ impl State {
             }
             Event::Import(import) => return self.set_import(import, tx),
             Event::Shots(shots) => return self.set_shots(shots, tx),
-            Event::ShotStates(states) => return self.set_shot_states(states),
+            Event::ShotStates(states) => return self.set_shot_states(states, tx),
             Event::Albums(albums) => {
                 self.albums = albums;
                 if !matches!(self.route, Route::Album(_) | Route::Albums) {
