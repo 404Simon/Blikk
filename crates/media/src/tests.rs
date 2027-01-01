@@ -261,6 +261,20 @@ fn a_video_is_dated_by_when_it_was_filmed() {
 }
 
 #[test]
+fn a_photo_that_was_cut_off_shows_what_is_left() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("half.jpg");
+    let whole = with_segment(&jpeg(1600, 1200), &exif(1, "2024:05:17 13:00:00"));
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+
+    assert_eq!(inspect(&path).unwrap().taken, local(2024, 5, 17, 13));
+    let target = folder.path().join("thumbnail.jpg");
+    draw_thumbnail(&path, &target).unwrap();
+    let top = *image::open(target).unwrap().to_rgb8().get_pixel(10, 10);
+    assert!(is_close(top, [220, 20, 20]), "{top:?}");
+}
+
+#[test]
 fn a_broken_file_has_no_size_and_no_thumbnail() {
     let folder = Folder::new();
     for name in ["a.jpg", "a.png", "a.heic", "a.rw2", "a.mp4"] {

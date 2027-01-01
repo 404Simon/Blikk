@@ -101,7 +101,7 @@ pub(crate) fn load(path: &Path, edge: Option<u32>) -> Result<RgbImage> {
 }
 
 fn load_jpeg(mut reader: impl BufRead + Seek, edge: Option<u32>) -> Result<RgbImage> {
-    if let Some(picture) = jpeg::load(&mut reader, edge)? {
+    if let Ok(Some(picture)) = jpeg::load(&mut reader, edge) {
         return Ok(picture);
     }
     reader.rewind()?;
