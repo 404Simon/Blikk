@@ -58,6 +58,8 @@ version = "0.1.0"
 dependencies = [
  "postcard",
  "serde",
+ "sha2",
+ "tempfile",
  "thiserror",
 ]
 
@@ -66,15 +68,20 @@ name = "blikk-daemon"
 version = "0.1.0"
 dependencies = [
  "blikk-core",
+ "blikk-import",
  "blikk-library",
  "blikk-media",
  "crossbeam-channel",
+ "data-encoding",
  "futures-util",
  "image",
+ "jiff",
  "landlock",
  "notify",
+ "proptest",
  "rustix",
  "serde",
+ "sha2",
  "tempfile",
  "thiserror",
  "tracing",
@@ -97,6 +104,22 @@ dependencies = [
  "rune",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "blikk-import"
+version = "0.1.0"
+dependencies = [
+ "blikk-core",
+ "blikk-library",
+ "crossbeam-channel",
+ "landlock",
+ "proptest",
+ "rustix",
+ "serde",
+ "sha2",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

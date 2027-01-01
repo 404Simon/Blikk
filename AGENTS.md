@@ -6,6 +6,7 @@ A photo and video viewer for Linux desktops. A service indexes libraries, the ap
 
 - `crates/core`: types, the socket protocol and its client, and the paths on disk.
 - `crates/library`: scans folders and keeps the index in SQLite.
+- `crates/import`: copies photos from cards and drives into a library, in a process of its own.
 - `crates/media`: reads dates and sizes and draws thumbnails of photos, RAW files and videos.
 - `crates/daemon`: the `blikk` service. It follows libraries, runs the workers that read files, and answers the app.
 - `crates/gui`: the `blikk-desktop` app. It shows what the service knows, drawn with Rune.

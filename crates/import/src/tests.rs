@@ -1,0 +1,466 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "these tests act as the owner of a library"
+)]
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
+use std::ops::ControlFlow;
+use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime};
+
+use blikk_core::fingerprint::Fingerprint;
+use proptest::prelude::*;
+use tempfile::TempDir;
+
+use crate::confine;
+use crate::drive::Drive;
+use crate::process::{Address, Opening, Remote, run};
+use crate::shelf::{Placing, Shelf, UNFINISHED};
+use crate::source::{Error, Result, Source, SourceFile};
+
+const TAKEN: Duration = Duration::from_secs(1_700_000_000);
+
+#[derive(Default)]
+struct Phone {
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    unplugged_after: Option<usize>,
+}
+
+impl Source for Phone {
+    fn list(&mut self, _: &mut dyn FnMut(u64) -> Result<()>) -> Result<Vec<SourceFile>> {
+        Ok(self.files.keys().map(|path| self.file(path)).collect())
+    }
+
+    fn read(
+        &mut self,
+        file: &SourceFile,
+        on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        for (count, bytes) in self.files[&file.path].chunks(3).enumerate() {
+            if self.unplugged_after == Some(count) {
+                return Err(Error::Disconnected);
+            }
+            on_bytes(bytes)?;
+        }
+        Ok(())
+    }
+
+    fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint> {
+        let content = &self.files[&file.path];
+        Fingerprint::of(file.bytes, |offset, length| {
+            let start = usize::try_from(offset).unwrap();
+            Ok(content[start..][..usize::try_from(length).unwrap()].to_vec())
+        })
+    }
+}
+
+impl Phone {
+    fn with(files: &[(&str, &str)]) -> Self {
+        let files = files
+            .iter()
+            .map(|(path, content)| (path.into(), content.as_bytes().to_vec()));
+        Self {
+            files: files.collect(),
+            unplugged_after: None,
+        }
+    }
+
+    fn file(&self, path: &Path) -> SourceFile {
+        SourceFile {
+            path: path.to_owned(),
+            bytes: u64::try_from(self.files[path].len()).unwrap(),
+            modified: Some(SystemTime::UNIX_EPOCH + TAKEN),
+        }
+    }
+}
+
+struct Library(TempDir);
+
+impl Library {
+    fn with(files: &[(&str, &str)]) -> Self {
+        let library = Self(tempfile::tempdir().unwrap());
+        for (path, content) in files {
+            let path = library.0.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        library
+    }
+
+    fn contents(&self) -> BTreeMap<String, String> {
+        let mut contents = BTreeMap::new();
+        let mut folders = vec![self.0.path().to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let name = path.strip_prefix(self.0.path()).unwrap();
+                    let content = fs::read_to_string(&path).unwrap();
+                    contents.insert(name.display().to_string(), content);
+                }
+            }
+        }
+        contents
+    }
+
+    fn import(&self, phone: &mut Phone, folder: &str, twins: &[&str]) -> Result<Vec<PathBuf>> {
+        let mut importer = Shelf::open(self.0.path())?;
+        let files: Vec<_> = phone.files.keys().cloned().collect();
+        let mut placing = Vec::new();
+        for path in files.iter().rev() {
+            let file = phone.file(path);
+            placing.push(Placing {
+                fetched: importer.fetch(phone, &file, &mut |_| Ok(()))?,
+                name: path.file_name().unwrap().to_owned(),
+                twins: twins.iter().map(PathBuf::from).collect(),
+            });
+        }
+        importer.place(&placing, Path::new(folder))
+    }
+}
+
+fn contents(files: &[(&str, &str)]) -> BTreeMap<String, String> {
+    files
+        .iter()
+        .map(|(path, content)| ((*path).to_owned(), (*content).to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_photo_arrives_in_a_new_folder_with_its_date() {
+    let library = Library::with(&[]);
+    let mut phone = Phone::with(&[("DCIM/a.jpg", "sea")]);
+
+    let places = library.import(&mut phone, "2024/2024-05-17", &[]).unwrap();
+
+    assert_eq!(places, [Path::new("2024/2024-05-17/a.jpg")]);
+    assert_eq!(
+        library.contents(),
+        contents(&[("2024/2024-05-17/a.jpg", "sea")])
+    );
+    let added = fs::metadata(library.0.path().join(&places[0])).unwrap();
+    assert_eq!(added.modified().unwrap(), SystemTime::UNIX_EPOCH + TAKEN);
+}
+
+#[test]
+fn another_photo_with_the_same_name_is_never_replaced() {
+    let library = Library::with(&[("trip/a.jpg", "old"), ("trip/a (2).jpg", "older")]);
+    let mut phone = Phone::with(&[("a.jpg", "new")]);
+
+    let places = library.import(&mut phone, "trip", &[]).unwrap();
+
+    assert_eq!(places, [Path::new("trip/a (3).jpg")]);
+    assert_eq!(library.contents()["trip/a.jpg"], "old");
+    assert_eq!(library.contents()["trip/a (3).jpg"], "new");
+}
+
+#[test]
+fn a_photo_that_is_already_there_is_not_added_again() {
+    let before = [("trip/a.jpg", "sea"), ("best/Lake.JPG", "lake")];
+    let library = Library::with(&before);
+
+    let same_name = library.import(&mut Phone::with(&[("a.jpg", "sea")]), "trip", &[]);
+    assert_eq!(same_name.unwrap(), [Path::new("trip/a.jpg")]);
+
+    let mut renamed = Phone::with(&[("b.jpg", "lake")]);
+    let twin = library.import(&mut renamed, "trip", &["best/Lake.JPG"]);
+    assert_eq!(twin.unwrap(), [Path::new("best/Lake.JPG")]);
+    assert_eq!(library.contents(), contents(&before));
+}
+
+#[test]
+fn a_file_of_the_same_size_is_not_mistaken_for_a_copy() {
+    let library = Library::with(&[("best/Lake.JPG", "lake")]);
+
+    let places = library.import(
+        &mut Phone::with(&[("b.jpg", "pond")]),
+        "trip",
+        &["best/Lake.JPG"],
+    );
+
+    assert_eq!(places.unwrap(), [Path::new("trip/b.jpg")]);
+}
+
+#[test]
+fn a_photo_and_its_clip_keep_the_same_name() {
+    let library = Library::with(&[("trip/a.heic", "other")]);
+    let mut live = Phone::with(&[("a.heic", "photo"), ("a.MOV", "clip")]);
+
+    library.import(&mut live, "trip", &[]).unwrap();
+
+    let expected = [
+        ("trip/a.heic", "other"),
+        ("trip/a (2).heic", "photo"),
+        ("trip/a (2).MOV", "clip"),
+    ];
+    assert_eq!(library.contents(), contents(&expected));
+}
+
+#[test]
+fn a_missing_clip_joins_the_photo_that_was_renamed() {
+    let library = Library::with(&[("best/Lake.heic", "photo")]);
+    let mut live = Phone::with(&[("a.heic", "photo"), ("a.mov", "clip")]);
+
+    library
+        .import(&mut live, "trip", &["best/Lake.heic"])
+        .unwrap();
+
+    let expected = [("best/Lake.heic", "photo"), ("best/Lake.mov", "clip")];
+    assert_eq!(library.contents(), contents(&expected));
+}
+
+#[test]
+fn an_unplugged_phone_leaves_nothing_behind() {
+    let library = Library::with(&[]);
+    let mut phone = Phone::with(&[("a.jpg", "a long photo")]);
+    phone.unplugged_after = Some(2);
+
+    let error = library.import(&mut phone, "trip", &[]).unwrap_err();
+
+    assert!(error.ends_the_import());
+    assert!(library.contents().is_empty());
+}
+
+#[test]
+fn a_file_that_grew_or_shrank_is_refused() {
+    for listed in [2, 4] {
+        let library = Library::with(&[]);
+        let mut phone = Phone::with(&[("a.jpg", "sea")]);
+        let mut file = phone.file(Path::new("a.jpg"));
+        file.bytes = listed;
+
+        let mut shelf = Shelf::open(library.0.path()).unwrap();
+        let fetched = shelf.fetch(&mut phone, &file, &mut |_| Ok(()));
+
+        assert!(matches!(fetched, Err(Error::Changed)));
+        assert!(library.contents().is_empty());
+    }
+}
+
+#[test]
+fn leftovers_of_a_killed_import_are_removed_and_nothing_else() {
+    let notes = format!("{UNFINISHED}/notes.txt");
+    let partial = format!("{UNFINISHED}/12.jpg");
+    let library = Library::with(&[(&notes, "mine"), (&partial, "half")]);
+
+    Shelf::open(library.0.path()).unwrap();
+
+    assert_eq!(library.contents(), contents(&[(&notes, "mine")]));
+}
+
+#[test]
+fn a_foreign_file_in_the_way_of_a_copy_is_left_alone() {
+    let library = Library::with(&[("a.jpg", "old")]);
+    let unfinished = Shelf::prepare(library.0.path()).unwrap();
+    symlink("../a.jpg", unfinished.join("0.jpg")).unwrap();
+    let mut phone = Phone::with(&[("b.jpg", "new")]);
+
+    library.import(&mut phone, "trip", &[]).unwrap();
+
+    assert_eq!(library.contents()["a.jpg"], "old");
+    assert!(unfinished.join("0.jpg").is_symlink());
+}
+
+#[test]
+fn only_files_that_were_just_copied_can_be_placed() {
+    let notes = format!("{UNFINISHED}/notes.txt");
+    let library = Library::with(&[(&notes, "mine")]);
+    let mut shelf = Shelf::open(library.0.path()).unwrap();
+    let placing = Placing {
+        fetched: library.0.path().join(&notes),
+        name: "a.jpg".into(),
+        twins: Vec::new(),
+    };
+
+    assert!(shelf.place(&[placing], Path::new("trip")).is_err());
+    assert_eq!(library.contents(), contents(&[(&notes, "mine")]));
+}
+
+#[test]
+fn a_file_that_was_replaced_on_the_card_is_refused() {
+    let card = Library::with(&[("a.jpg", "sea")]);
+    let library = Library::with(&[]);
+    let mut drive = Drive::new(card.0.path().to_owned());
+    let listed = drive.list(&mut |_| Ok(())).unwrap();
+    let replaced = File::create(card.0.path().join("a.jpg")).unwrap();
+    (&replaced).write_all(b"sky").unwrap();
+    replaced
+        .set_modified(SystemTime::UNIX_EPOCH + TAKEN)
+        .unwrap();
+
+    let mut shelf = Shelf::open(library.0.path()).unwrap();
+    let fetched = shelf.fetch(&mut drive, &listed[0], &mut |_| Ok(()));
+
+    assert!(matches!(fetched, Err(Error::Changed)));
+    assert!(library.contents().is_empty());
+}
+
+#[test]
+fn two_imports_into_one_library_do_not_mix() {
+    let library = Library::with(&[]);
+    let _first = Shelf::open(library.0.path()).unwrap();
+
+    assert!(matches!(Shelf::open(library.0.path()), Err(Error::Busy)));
+}
+
+#[test]
+fn a_folder_outside_the_library_is_refused() {
+    let library = Library::with(&[]);
+    for folder in ["..", "a/../../b", "/tmp"] {
+        let mut phone = Phone::with(&[("a.jpg", "sea")]);
+        assert!(library.import(&mut phone, folder, &[]).is_err(), "{folder}");
+    }
+}
+
+#[test]
+fn the_kernel_only_lets_an_import_add_files() {
+    let library = Library::with(&[("a.jpg", "old"), ("trip/b.jpg", "old")]);
+    let root = library.0.path();
+    let unfinished = Shelf::prepare(root).unwrap();
+    fs::write(unfinished.join("1.jpg"), "new").unwrap();
+    fs::write(unfinished.join("2.jpg"), "new").unwrap();
+
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            confine::to_adding(root, &[&unfinished]).unwrap();
+
+            for denied in [
+                fs::write(root.join("a.jpg"), "changed"),
+                fs::remove_file(root.join("a.jpg")),
+                fs::rename(root.join("a.jpg"), root.join("trip/a.jpg")),
+                fs::rename(root.join("a.jpg"), root.join("c.jpg")),
+                fs::rename(unfinished.join("1.jpg"), root.join("a.jpg")),
+                fs::remove_dir_all(root.join("trip")),
+            ] {
+                assert_eq!(denied.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            }
+            fs::create_dir(root.join("new")).unwrap();
+            fs::rename(unfinished.join("1.jpg"), root.join("new/1.jpg")).unwrap();
+            fs::remove_file(unfinished.join("2.jpg")).unwrap();
+        });
+    });
+    let expected = [
+        ("a.jpg", "old"),
+        ("trip/b.jpg", "old"),
+        ("new/1.jpg", "new"),
+    ];
+    assert_eq!(library.contents(), contents(&expected));
+}
+
+struct Desk {
+    remote: Option<Remote<UnixStream, UnixStream>>,
+    importer: JoinHandle<io::Result<()>>,
+}
+
+impl Desk {
+    fn open(card: &Library, library: &Library) -> Self {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let input = theirs.try_clone().unwrap();
+        let importer = thread::spawn(move || run(input, theirs));
+        let opening = Opening {
+            address: Address::Drive(card.0.path().to_owned()),
+            library: library.0.path().to_owned(),
+        };
+        let orders = ours.try_clone().unwrap();
+        Self {
+            remote: Some(Remote::open(ours, orders, &opening).unwrap()),
+            importer,
+        }
+    }
+
+    fn remote(&mut self) -> &mut Remote<UnixStream, UnixStream> {
+        self.remote.as_mut().unwrap()
+    }
+
+    fn close(mut self) {
+        drop(self.remote.take());
+        self.importer.join().unwrap().unwrap();
+    }
+}
+
+#[test]
+fn a_card_is_imported_by_a_confined_process() {
+    let card = Library::with(&[("DCIM/100/a.jpg", "sea"), ("notes.jpg", "no photo")]);
+    let library = Library::with(&[]);
+    let mut desk = Desk::open(&card, &library);
+    let on_progress = &mut |_| ControlFlow::Continue(());
+
+    let files = desk.remote().list(on_progress).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, Path::new("DCIM/100/a.jpg"));
+    let fetched = desk.remote().fetch(files, on_progress).unwrap();
+    let placing = Placing {
+        fetched: fetched[0].clone(),
+        name: "a.jpg".into(),
+        twins: Vec::new(),
+    };
+    let places = desk.remote().place(vec![placing], "trip".into()).unwrap();
+    assert_eq!(places, [Path::new("trip/a.jpg")]);
+
+    desk.close();
+    assert_eq!(library.contents(), contents(&[("trip/a.jpg", "sea")]));
+}
+
+#[test]
+fn a_cancelled_copy_leaves_nothing_and_the_next_one_works() {
+    let card = Library::with(&[("a.jpg", "sea")]);
+    let video = File::create(card.0.path().join("b.mp4")).unwrap();
+    video.set_len(3_000_000_000).unwrap();
+    let library = Library::with(&[]);
+    let mut desk = Desk::open(&card, &library);
+    let files = desk
+        .remote()
+        .list(&mut |_| ControlFlow::Continue(()))
+        .unwrap();
+    let (photo, video) = (files[0].clone(), files[1].clone());
+
+    let cancelled = desk
+        .remote()
+        .fetch(vec![photo.clone(), video], &mut |_| ControlFlow::Break(()));
+    assert!(cancelled.unwrap_err().is_cancelled);
+    assert!(library.contents().is_empty());
+
+    let fetched = desk
+        .remote()
+        .fetch(vec![photo], &mut |_| ControlFlow::Continue(()));
+    assert_eq!(fetched.unwrap().len(), 1);
+    desk.close();
+    assert!(library.contents().is_empty());
+}
+
+fn files() -> impl Strategy<Value = Vec<(String, String)>> {
+    let name = "(x/|y/)?[ab](\\.jpg|\\.mov)";
+    prop::collection::vec((name, "[pq]{1,2}"), 0..6)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn imports_add_everything_and_change_nothing(there in files(), photos in files()) {
+        let refs: Vec<_> = there.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let library = Library::with(&refs);
+        let before = library.contents();
+        let twins: Vec<_> = before.keys().map(String::as_str).collect();
+
+        for (path, content) in &photos {
+            let mut phone = Phone::with(&[(path, content)]);
+            let places = library.import(&mut phone, "x", &twins).unwrap();
+            let place = places[0].display().to_string();
+            prop_assert_eq!(&library.contents()[&place], content);
+        }
+
+        let after = library.contents();
+        for (path, content) in &before {
+            prop_assert_eq!(after.get(path), Some(content));
+        }
+        prop_assert!(after.len() <= before.len() + photos.len());
+    }
+}

@@ -54,6 +54,7 @@ wildcard_enum_match_arm = "deny"
 
 [workspace.dependencies]
 blikk-core = { path = "crates/core" }
+blikk-import = { path = "crates/import" }
 blikk-library = { path = "crates/library" }
 blikk-media = { path = "crates/media" }
 crossbeam-channel = "0.5"

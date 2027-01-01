@@ -1,0 +1,81 @@
+use std::io;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use blikk_core::fingerprint::Fingerprint;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("the import was cancelled")]
+    Cancelled,
+    #[error("the device was disconnected")]
+    Disconnected,
+    #[error("could not read it: {0}")]
+    Unreadable(String),
+    #[error("it changed while it was copied")]
+    Changed,
+    #[error("the copy differs from the original")]
+    Damaged,
+    #[error("another program wrote a file with the same name")]
+    Raced,
+    #[error("another import into this library is running")]
+    Busy,
+    #[error("there is not enough space in the library")]
+    Full,
+    #[error("could not write to the library: {0}")]
+    Unwritable(io::Error),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    pub(crate) fn unwritable(error: io::Error) -> Self {
+        let is_full = matches!(
+            error.kind(),
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+        );
+        if is_full {
+            Self::Full
+        } else {
+            Self::Unwritable(error)
+        }
+    }
+
+    pub(crate) fn unreadable(error: &impl ToString) -> Self {
+        Self::Unreadable(error.to_string())
+    }
+
+    pub(crate) fn ends_the_import(&self) -> bool {
+        match self {
+            Self::Disconnected | Self::Busy | Self::Full => true,
+            Self::Unwritable(error) => !matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput
+                    | io::ErrorKind::FileTooLarge
+                    | io::ErrorKind::InvalidFilename
+                    | io::ErrorKind::NotADirectory
+            ),
+            Self::Cancelled | Self::Unreadable(_) | Self::Changed | Self::Damaged | Self::Raced => {
+                false
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SourceFile {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub modified: Option<SystemTime>,
+}
+
+pub trait Source {
+    fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Vec<SourceFile>>;
+    fn read(
+        &mut self,
+        file: &SourceFile,
+        on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()>;
+    fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint>;
+}

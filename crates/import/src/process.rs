@@ -1,0 +1,313 @@
+use std::io::{self, Read, Write};
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use blikk_core::fingerprint::Fingerprint;
+use blikk_core::frame;
+use crossbeam_channel::{Receiver, unbounded};
+use landlock::RulesetStatus;
+use serde::{Deserialize, Serialize};
+
+use crate::confine;
+use crate::drive::Drive;
+use crate::shelf::{Placing, Shelf};
+use crate::source::{Error, Result, Source, SourceFile};
+
+pub const COMMAND: &str = "import";
+const DEVICES: &str = "/dev";
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Address {
+    Drive(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opening {
+    pub address: Address,
+    pub library: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Order {
+    List,
+    Compare(Vec<SourceFile>),
+    Fetch(Vec<SourceFile>),
+    Place {
+        files: Vec<Placing>,
+        folder: PathBuf,
+    },
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Report {
+    Progress(u64),
+    Opened,
+    Listed(Vec<SourceFile>),
+    Compared(Vec<Option<Fingerprint>>),
+    Fetched(Vec<PathBuf>),
+    Placed(Vec<PathBuf>),
+    Failed(Failure),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub reason: String,
+    pub is_cancelled: bool,
+    pub ends_the_import: bool,
+}
+
+impl From<&Error> for Failure {
+    fn from(error: &Error) -> Self {
+        Self {
+            reason: error.to_string(),
+            is_cancelled: matches!(error, Error::Cancelled),
+            ends_the_import: error.ends_the_import(),
+        }
+    }
+}
+
+pub fn run(mut input: impl Read + Send + 'static, mut output: impl Write) -> io::Result<()> {
+    let Some(opening) = frame::read::<Opening>(&mut input)? else {
+        return Ok(());
+    };
+    let mut importer = match open(&opening) {
+        Ok(importer) => importer,
+        Err(error) => return frame::write(&mut output, &Report::Failed(Failure::from(&error))),
+    };
+    frame::write(&mut output, &Report::Opened)?;
+    let (orders, is_cancelled) = listen(input);
+    for order in orders {
+        let mut reporter = Reporter {
+            output: &mut output,
+            is_cancelled: &is_cancelled,
+            last: Instant::now(),
+        };
+        let report = importer
+            .obey(order, &mut reporter)
+            .unwrap_or_else(|error| Report::Failed(Failure::from(&error)));
+        frame::write(&mut output, &report)?;
+    }
+    importer.shelf.discard().map_err(io::Error::other)
+}
+
+fn open(opening: &Opening) -> Result<Importer> {
+    let source: Box<dyn Source> = match &opening.address {
+        Address::Drive(root) => Box::new(Drive::new(root.clone())),
+    };
+    let unfinished = Shelf::prepare(&opening.library)?;
+    let status = confine::to_adding(&opening.library, &[&unfinished, Path::new(DEVICES)])
+        .map_err(|error| Error::Unwritable(io::Error::other(error)))?;
+    if status != RulesetStatus::FullyEnforced {
+        let reason = "this kernel cannot protect the files that are already there";
+        return Err(Error::Unwritable(io::Error::other(reason)));
+    }
+    Ok(Importer {
+        source,
+        shelf: Shelf::open(&opening.library)?,
+    })
+}
+
+fn listen(mut input: impl Read + Send + 'static) -> (Receiver<Order>, Arc<AtomicBool>) {
+    let (sender, orders) = unbounded();
+    let is_cancelled = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::clone(&is_cancelled);
+    thread::spawn(move || {
+        while let Ok(Some(order)) = frame::read(&mut input) {
+            let is_cancel = order == Order::Cancel;
+            cancel.store(is_cancel, Ordering::Relaxed);
+            if !is_cancel && sender.send(order).is_err() {
+                return;
+            }
+        }
+        cancel.store(true, Ordering::Relaxed);
+    });
+    (orders, is_cancelled)
+}
+
+struct Reporter<'a, W> {
+    output: &'a mut W,
+    is_cancelled: &'a AtomicBool,
+    last: Instant,
+}
+
+impl<W: Write> Reporter<'_, W> {
+    fn progress(&mut self, amount: u64) -> Result<()> {
+        if self.is_cancelled.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if self.last.elapsed() >= PROGRESS_EVERY {
+            self.last = Instant::now();
+            return frame::write(self.output, &Report::Progress(amount))
+                .map_err(|_lost| Error::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+struct Importer {
+    source: Box<dyn Source>,
+    shelf: Shelf,
+}
+
+impl Importer {
+    fn obey(&mut self, order: Order, reporter: &mut Reporter<impl Write>) -> Result<Report> {
+        match order {
+            Order::List => self.list(reporter),
+            Order::Compare(files) => self.compare(&files, reporter),
+            Order::Fetch(files) => {
+                let fetched = self.fetch(&files, reporter);
+                if fetched.is_err() {
+                    self.shelf.discard()?;
+                }
+                fetched.map(Report::Fetched)
+            }
+            Order::Place { files, folder } => {
+                let placed = self.shelf.place(&files, &folder);
+                self.shelf.discard()?;
+                placed.map(Report::Placed)
+            }
+            Order::Cancel => Err(Error::Cancelled),
+        }
+    }
+
+    fn list(&mut self, reporter: &mut Reporter<impl Write>) -> Result<Report> {
+        let listed = self.source.list(&mut |found| reporter.progress(found))?;
+        Ok(Report::Listed(listed))
+    }
+
+    fn compare(
+        &mut self,
+        files: &[SourceFile],
+        reporter: &mut Reporter<impl Write>,
+    ) -> Result<Report> {
+        let mut fingerprints = Vec::with_capacity(files.len());
+        for (done, file) in (1..).zip(files) {
+            fingerprints.push(match self.source.fingerprint(file) {
+                Ok(fingerprint) => Some(fingerprint),
+                Err(error) if error.ends_the_import() => return Err(error),
+                Err(_unreadable) => None,
+            });
+            reporter.progress(done)?;
+        }
+        Ok(Report::Compared(fingerprints))
+    }
+
+    fn fetch(
+        &mut self,
+        files: &[SourceFile],
+        reporter: &mut Reporter<impl Write>,
+    ) -> Result<Vec<PathBuf>> {
+        self.shelf.discard()?;
+        let mut before = 0;
+        let mut fetched = Vec::with_capacity(files.len());
+        for file in files {
+            let path = self
+                .shelf
+                .fetch(self.source.as_mut(), file, &mut |received| {
+                    reporter.progress(before + received)
+                })?;
+            fetched.push(path);
+            before += file.bytes;
+        }
+        Ok(fetched)
+    }
+}
+
+type OnProgress<'a> = dyn FnMut(u64) -> ControlFlow<()> + 'a;
+type Answer<T> = std::result::Result<T, Failure>;
+
+pub struct Remote<R, W> {
+    reports: R,
+    orders: W,
+}
+
+impl<R: Read, W: Write> Remote<R, W> {
+    pub fn open(reports: R, orders: W, opening: &Opening) -> Answer<Self> {
+        let mut remote = Self { reports, orders };
+        frame::write(&mut remote.orders, opening).map_err(|error| stopped(&error))?;
+        let Report::Opened = remote.answer(&mut |_| ControlFlow::Continue(()))? else {
+            return Err(unexpected());
+        };
+        Ok(remote)
+    }
+
+    pub fn list(&mut self, on_progress: &mut OnProgress) -> Answer<Vec<SourceFile>> {
+        let Report::Listed(files) = self.ask(&Order::List, on_progress)? else {
+            return Err(unexpected());
+        };
+        Ok(files)
+    }
+
+    pub fn compare(
+        &mut self,
+        files: Vec<SourceFile>,
+        on_progress: &mut OnProgress,
+    ) -> Answer<Vec<Option<Fingerprint>>> {
+        let Report::Compared(fingerprints) = self.ask(&Order::Compare(files), on_progress)? else {
+            return Err(unexpected());
+        };
+        Ok(fingerprints)
+    }
+
+    pub fn fetch(
+        &mut self,
+        files: Vec<SourceFile>,
+        on_progress: &mut OnProgress,
+    ) -> Answer<Vec<PathBuf>> {
+        let Report::Fetched(files) = self.ask(&Order::Fetch(files), on_progress)? else {
+            return Err(unexpected());
+        };
+        Ok(files)
+    }
+
+    pub fn place(&mut self, files: Vec<Placing>, folder: PathBuf) -> Answer<Vec<PathBuf>> {
+        let Report::Placed(places) = self.ask(&Order::Place { files, folder }, &mut |_| {
+            ControlFlow::Continue(())
+        })?
+        else {
+            return Err(unexpected());
+        };
+        Ok(places)
+    }
+
+    fn ask(&mut self, order: &Order, on_progress: &mut OnProgress) -> Answer<Report> {
+        frame::write(&mut self.orders, order).map_err(|error| stopped(&error))?;
+        self.answer(on_progress)
+    }
+
+    fn answer(&mut self, on_progress: &mut OnProgress) -> Answer<Report> {
+        let mut is_cancelled = false;
+        loop {
+            match frame::read(&mut self.reports).map_err(|error| stopped(&error))? {
+                Some(Report::Progress(amount)) => {
+                    if on_progress(amount).is_break() && !is_cancelled {
+                        is_cancelled = true;
+                        frame::write(&mut self.orders, &Order::Cancel)
+                            .map_err(|error| stopped(&error))?;
+                    }
+                }
+                Some(Report::Failed(failure)) => return Err(failure),
+                Some(report) => return Ok(report),
+                None => return Err(stopped(&io::ErrorKind::UnexpectedEof.into())),
+            }
+        }
+    }
+}
+
+fn stopped(error: &io::Error) -> Failure {
+    Failure {
+        reason: format!("the import stopped unexpectedly: {error}"),
+        is_cancelled: false,
+        ends_the_import: true,
+    }
+}
+
+fn unexpected() -> Failure {
+    stopped(&io::Error::other("it gave an answer to another question"))
+}
