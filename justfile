@@ -20,6 +20,9 @@ lint:
 test:
     cargo nextest run --workspace --locked
 
+test-windows-drive:
+    scripts/test-windows-drive
+
 dependencies:
     cargo deny --log-level error check
     cargo shear

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+image=$(mktemp)
+drive=$(mktemp -d)
+release() {
+    mountpoint --quiet "$drive" && sudo umount "$drive"
+    rmdir "$drive"
+    rm "$image"
+}
+trap release EXIT
+
+truncate --size 10G "$image"
+mkfs.exfat "$image"
+sudo mount -t exfat -o "loop,uid=$(id -u),gid=$(id -g)" "$image" "$drive"
+TMPDIR=$drive cargo nextest run --workspace --locked --profile windows-drive

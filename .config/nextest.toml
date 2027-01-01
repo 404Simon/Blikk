@@ -1,2 +1,15 @@
 [profile.default]
 slow-timeout = { period = "15s", terminate-after = 2 }
+
+[profile.windows-drive]
+default-filter = """
+(package(blikk-import) + package(blikk-library) + binary(service))
+- test(=tests::a_folder_that_cannot_be_read_is_named)
+- test(=tests::a_foreign_file_in_the_way_of_a_copy_is_left_alone)
+- test(=tests::nothing_is_added_through_a_link)
+- test(=tests::an_unreadable_folder_is_reported)
+- test(=imports::a_file_that_cannot_be_read_does_not_stop_the_others)
+- test(=imports::odd_names_and_dates_are_imported_like_all_others)
+- test(=imports::only_a_folder_in_the_library_can_be_chosen)
+"""
+fail-fast = false
