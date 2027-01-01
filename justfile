@@ -1,0 +1,21 @@
+default:
+    @just --list
+
+[parallel]
+check: format lint test dependencies
+
+format:
+    cargo fmt --all -- --check
+
+lint:
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+
+test:
+    cargo nextest run --workspace --locked
+
+dependencies:
+    cargo deny --log-level error check
+    cargo shear
+
+commits range="origin/main..HEAD":
+    scripts/check-commits {{ range }}
