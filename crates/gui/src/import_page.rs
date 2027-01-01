@@ -27,6 +27,8 @@ const NOTICE_GAP: f32 = 12.0;
 impl Tiled for Shot {
     type Id = ShotId;
 
+    const KEY: &'static str = "shot-";
+
     fn id(&self) -> ShotId {
         self.id
     }
@@ -90,7 +92,7 @@ impl Tiled for Shot {
             ShotKind::Live => Some(Icon::Live),
             ShotKind::Video => Some(Icon::Play),
         };
-        let element = pressable(el().key(format!("shot-{}", id.0)), "checkbox", label)
+        let element = pressable(el().key(Self::key(id)), "checkbox", label)
             .checked(is_selected)
             .absolute(tile.left, 0.0)
             .size(tile.width, height)
@@ -120,7 +122,7 @@ impl Tiled for Shot {
                 .child(grid::mark(s, p, self))
                 .on_press(move |s: &mut State, tx: &mut Tx| grid::press::<Self>(s, id, tx))
         } else {
-            element.disabled(true)
+            element.aria_disabled(true)
         }
     }
 }

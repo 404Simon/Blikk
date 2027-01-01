@@ -574,6 +574,21 @@ fn a_new_listing_starts_without_a_selection() {
 }
 
 #[test]
+fn arrow_keys_walk_through_the_shots() {
+    let mut bench = listed();
+    bench.click("toggle-known");
+    bench.rt.update(|_, tx| tx.focus("shot-5", false));
+    bench.settle();
+    for id in 6..=9 {
+        bench.press(Key::Right);
+        let shot = bench.element(&format!("shot-{id}"));
+        assert!(shot.is_some_and(|shot| shot.focused), "shot {id}");
+        bench.press(Key::Enter);
+    }
+    assert!(bench.shows("1 selected"));
+}
+
+#[test]
 fn previews_are_asked_for_a_few_at_once() {
     let mut bench = open_at((2560.0, 1440.0), true);
     let many = (0..5000).map(|id| shot(id, ShotState::New)).collect();

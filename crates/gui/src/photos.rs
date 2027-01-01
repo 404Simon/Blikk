@@ -20,7 +20,6 @@ const WIDEST: f32 = 3.0;
 const TITLE: f32 = 60.0;
 const NOTICE: f32 = 44.0;
 const NOTICE_GAP: f32 = 12.0;
-const ITEM_KEY: &str = "photo-";
 
 pub(crate) fn heading_height(s: &State) -> f32 {
     let notices = s
@@ -28,14 +27,6 @@ pub(crate) fn heading_height(s: &State) -> f32 {
         .iter()
         .fold(0.0, |height, _| height + NOTICE + NOTICE_GAP);
     TITLE + notices
-}
-
-pub(crate) fn item_key(item: ItemId) -> String {
-    format!("{ITEM_KEY}{}", item.0)
-}
-
-pub(crate) fn item_of_key(key: &str) -> Option<ItemId> {
-    key.strip_prefix(ITEM_KEY)?.parse().ok().map(ItemId)
 }
 
 pub(crate) fn view(scene: &Scene) -> El {
@@ -52,6 +43,8 @@ pub(crate) fn view(scene: &Scene) -> El {
 
 impl Tiled for Item {
     type Id = ItemId;
+
+    const KEY: &'static str = "photo-";
 
     fn id(&self) -> ItemId {
         self.id
@@ -98,7 +91,7 @@ impl Tiled for Item {
             Kind::Video { milliseconds } => ("Video", Some(grid::video_badge(milliseconds))),
         };
         pressable(
-            el().key(item_key(id)),
+            el().key(Self::key(id)),
             "button",
             format!("{what}, {}", moment_label(self.taken)),
         )

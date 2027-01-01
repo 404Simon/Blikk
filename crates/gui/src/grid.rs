@@ -23,6 +23,8 @@ const BADGE: f32 = 22.0;
 pub(crate) trait Tiled: Sized + 'static {
     type Id: Copy + Eq + Hash + 'static;
 
+    const KEY: &'static str;
+
     fn id(&self) -> Self::Id;
     fn number(id: Self::Id) -> i64;
     fn taken(&self) -> LocalTime;
@@ -31,6 +33,10 @@ pub(crate) trait Tiled: Sized + 'static {
     fn selection(s: &State) -> &Selection<Self::Id>;
     fn select(s: &mut State, act: impl FnOnce(&mut Selection<Self::Id>, &[Self]));
     fn draw(&self, s: &State, p: &Palette, tile: Tile, height: f32) -> El;
+
+    fn key(id: Self::Id) -> String {
+        format!("{}{}", Self::KEY, Self::number(id))
+    }
 }
 
 pub(crate) fn view<T: Tiled>(scene: &Scene, heading: El) -> El {

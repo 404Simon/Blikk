@@ -1,7 +1,9 @@
+use blikk_core::import::Shot;
+use blikk_core::item::Item;
 use rune::{Key, KeyEvent, Mods, Tx};
 
-use crate::layout::RowStep;
-use crate::photos::{item_key, item_of_key};
+use crate::grid::Tiled;
+use crate::layout::{Layout, RowStep};
 use crate::state::{Route, State};
 
 const ZOOM_STEP: f32 = 1.5;
@@ -22,7 +24,7 @@ pub(crate) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.route == Route::Import {
-        return in_import(s, event);
+        return in_import(s, event, tx);
     }
     if s.shown.is_empty() {
         return false;
@@ -40,48 +42,51 @@ pub(crate) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.selection.clear();
             true
         }
-        Key::Left => move_focus(s, tx, |s, index| s.shown.get(index.checked_sub(1)?)),
-        Key::Right => move_focus(s, tx, |s, index| s.shown.get(index + 1)),
-        Key::Up => move_focus(s, tx, |s, index| {
-            s.item_beside(s.shown.get(index)?.id, RowStep::Up)
-        }),
-        Key::Down => move_focus(s, tx, |s, index| {
-            s.item_beside(s.shown.get(index)?.id, RowStep::Down)
-        }),
-        _ => false,
+        key => move_focus::<Item>(s, key, tx),
     }
 }
 
-fn in_import(s: &mut State, event: &KeyEvent) -> bool {
+fn in_import(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.is_command('a') {
         s.select_missing_shots();
         return true;
     }
-    let clears = event.key == Key::Escape && !s.importing.selection.is_empty();
-    if clears {
-        s.importing.selection.clear();
+    if event.mods != Mods::default() {
+        return false;
     }
-    clears
+    if event.key == Key::Escape && !s.importing.selection.is_empty() {
+        s.importing.selection.clear();
+        return true;
+    }
+    move_focus::<Shot>(s, &event.key, tx)
 }
 
-fn move_focus(
-    s: &State,
-    tx: &mut Tx,
-    next: impl FnOnce(&State, usize) -> Option<&blikk_core::item::Item>,
-) -> bool {
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "keys without a meaning here are left to the rest of the app"
+)]
+fn move_focus<T: Tiled>(s: &State, key: &Key, tx: &mut Tx) -> bool {
+    let step: fn(&Layout, usize) -> Option<usize> = match key {
+        Key::Left => |_, index| index.checked_sub(1),
+        Key::Right => |_, index| index.checked_add(1),
+        Key::Up => |layout, index| layout.item_beside(index, RowStep::Up),
+        Key::Down => |layout, index| layout.item_beside(index, RowStep::Down),
+        _ => return false,
+    };
+    let shown = T::shown(s);
     let focused = match tx.focused() {
-        Some(key) => match item_of_key(key) {
-            Some(item) => s.position(item),
-            None => return false,
+        Some(key) => match key.strip_prefix(T::KEY).map(str::parse::<i64>) {
+            Some(Ok(number)) => shown.iter().position(|item| T::number(item.id()) == number),
+            Some(Err(_)) | None => return false,
         },
         None => None,
     };
     let next = match focused {
-        Some(index) => next(s, index),
+        Some(index) => step(&s.layout, index),
         None => s.first_in_view(),
     };
-    if let Some(item) = next {
-        tx.focus_and_reveal(item_key(item.id), true);
+    if let Some(item) = next.and_then(|index| shown.get(index)) {
+        tx.focus_and_reveal(T::key(item.id()), true);
     }
     true
 }

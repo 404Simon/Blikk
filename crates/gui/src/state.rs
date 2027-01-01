@@ -15,7 +15,7 @@ use rune::{FileDialogOptions, Tx, Waker};
 use crate::dialogs::Dialog;
 use crate::grid::Tiled;
 use crate::importing::Importing;
-use crate::layout::{Layout, Row, RowStep};
+use crate::layout::{Layout, Row};
 use crate::link::Link;
 use crate::pictures::Pictures;
 use crate::preferences::Preferences;
@@ -348,7 +348,7 @@ impl State {
             self.scroll
                 .jump((top - (window - height) / 2.0).max(0.0), tx);
         }
-        tx.focus_when_shown(photos::item_key(item), false);
+        tx.focus_when_shown(Item::key(item), false);
     }
 
     fn held_item(&self) -> Option<Held> {
@@ -370,9 +370,9 @@ impl State {
         })
     }
 
-    pub(crate) fn first_in_view(&self) -> Option<&Item> {
+    pub(crate) fn first_in_view(&self) -> Option<usize> {
         let into = self.scroll.offset() - f64::from(self.heading);
-        self.shown.get(self.layout.first_item_at(into.max(0.0))?)
+        self.layout.first_item_at(into.max(0.0))
     }
 
     pub(crate) fn position(&self, item: ItemId) -> Option<usize> {
@@ -424,11 +424,6 @@ impl State {
         } else {
             self.open_viewer(item, tx);
         }
-    }
-
-    pub(crate) fn item_beside(&self, item: ItemId, step: RowStep) -> Option<&Item> {
-        let index = self.position(item)?;
-        self.shown.get(self.layout.item_beside(index, step)?)
     }
 
     pub(crate) fn ask(

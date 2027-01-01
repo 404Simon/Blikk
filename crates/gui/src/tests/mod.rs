@@ -2,7 +2,7 @@ mod bench;
 mod importing;
 mod viewer;
 
-use blikk_core::item::{AlbumId, Drive, ItemId, Presence, Progress, Thumbnail};
+use blikk_core::item::{AlbumId, Drive, Item, ItemId, Presence, Progress, Thumbnail};
 use blikk_core::protocol::{Event, Request, Response, Snapshot};
 use blikk_core::timeline::Change;
 use rune::{Key, Mods, PhysicalInput};
@@ -32,6 +32,11 @@ fn all_problems(
         }
     }
     problems
+}
+
+fn first_in_view(bench: &Bench) -> &Item {
+    let state = &bench.rt.state;
+    state.shown.get(state.first_in_view().unwrap()).unwrap()
 }
 
 fn drive(name: &str) -> Drive {
@@ -202,7 +207,7 @@ fn photos_keep_their_place_when_others_arrive_or_the_window_changes() {
     let mut bench = usual(3000, 7);
     bench.rt.update(|state, tx| state.scroll.jump(9000.0, tx));
     bench.settle();
-    let first = bench.rt.state.first_in_view().unwrap().id;
+    let first = first_in_view(&bench).id;
     let key = format!("photo-{}", first.0);
     let top = bench.element(&key).unwrap().rect[1];
 
@@ -276,13 +281,13 @@ fn an_unplugged_drive_leaves_the_others_where_they_are() {
     );
     bench.rt.update(|state, tx| state.scroll.jump(9000.0, tx));
     bench.settle();
-    let before = bench.rt.state.first_in_view().unwrap().taken.0;
+    let before = first_in_view(&bench).taken.0;
 
     bench.tell(Event::Libraries(vec![
         library(1, Presence::Online),
         library(2, Presence::Offline),
     ]));
-    let after = bench.rt.state.first_in_view().unwrap().taken.0;
+    let after = first_in_view(&bench).taken.0;
     assert!(
         (after - before).abs() <= 2 * 86_400,
         "{}",
