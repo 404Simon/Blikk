@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use blikk_core::fingerprint::Fingerprint;
+use blikk_core::import::LeftOut;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -70,8 +71,14 @@ pub struct SourceFile {
     pub modified: Option<SystemTime>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing {
+    pub files: Vec<SourceFile>,
+    pub left_out: LeftOut,
+}
+
 pub trait Source {
-    fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Vec<SourceFile>>;
+    fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing>;
     fn read(
         &mut self,
         file: &SourceFile,

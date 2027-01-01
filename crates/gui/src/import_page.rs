@@ -1,4 +1,6 @@
-use blikk_core::import::{Import, Shot, ShotId, ShotKind, ShotState, Source, Stage};
+use std::cmp::Reverse;
+
+use blikk_core::import::{Import, LeftOut, Shot, ShotId, ShotKind, ShotState, Source, Stage};
 use blikk_core::item::LocalTime;
 use blikk_core::protocol::Request;
 use rune::{Color, El, Transition, Tx, col, el, row, text};
@@ -23,6 +25,7 @@ const TITLE: f32 = 60.0;
 const TOOLS: f32 = 44.0;
 const NOTICE: f32 = 52.0;
 const NOTICE_GAP: f32 = 12.0;
+const KINDS_NAMED: usize = 4;
 
 impl Tiled for Shot {
     type Id = ShotId;
@@ -131,6 +134,7 @@ enum Notice<'a> {
     Copying(&'a Import),
     LeftOver(u64),
     Done(&'a Import),
+    LeftOut(&'a LeftOut),
 }
 
 fn notice(s: &State) -> Option<Notice<'_>> {
@@ -141,6 +145,8 @@ fn notice(s: &State) -> Option<Notice<'_>> {
         Some(Notice::LeftOver(import.left_over))
     } else if import.copied + import.failed > 0 {
         Some(Notice::Done(import))
+    } else if import.left_out != LeftOut::default() {
+        Some(Notice::LeftOut(&import.left_out))
     } else {
         None
     }
@@ -350,6 +356,35 @@ fn tools(s: &State, p: &Palette, source: &Source, missing: usize) -> El {
         .children(target)
 }
 
+fn left_out_words(left_out: &LeftOut) -> String {
+    let mut kinds: Vec<_> = left_out.kinds.iter().collect();
+    kinds.sort_by_key(|(_, count)| Reverse(**count));
+    let (named, rest) = kinds.split_at(kinds.len().min(KINDS_NAMED));
+    let mut parts: Vec<_> = named
+        .iter()
+        .map(|(kind, count)| {
+            let kind = if kind.is_empty() { "unnamed" } else { kind };
+            format!("{} {kind}", grouped(count))
+        })
+        .collect();
+    let rest: u64 = rest.iter().map(|(_, count)| **count).sum();
+    if rest > 0 {
+        parts.push(format!("{} more", grouped(&rest)));
+    }
+    let others = (!parts.is_empty()).then(|| format!("Files not shown: {}", parts.join(", ")));
+    let unreadable = left_out.unreadable.first().map(|first| {
+        let more = left_out.unreadable.len() - 1;
+        let more = if more > 0 {
+            format!(" and {} more", grouped(&more))
+        } else {
+            String::new()
+        };
+        format!("Could not read {}{more}", first.display())
+    });
+    let sentences: Vec<_> = unreadable.into_iter().chain(others).collect();
+    sentences.join(". ")
+}
+
 fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
     let (words, bar, actions) = match notice {
         Notice::Copying(import) => {
@@ -383,6 +418,7 @@ fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
                 .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(Route::Library(library), tx));
             (words, None, vec![show])
         }
+        Notice::LeftOut(left_out) => (left_out_words(left_out), None, Vec::new()),
     };
     row()
         .key("import-notice")

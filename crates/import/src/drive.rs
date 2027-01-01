@@ -4,12 +4,12 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
+use blikk_core::import::LeftOut;
 use blikk_library::scan::scan;
 use blikk_library::scope::Scopes;
 
-use crate::source::{Error, Result, Source, SourceFile};
+use crate::source::{Error, Listing, Result, Source, SourceFile};
 
-const CAMERA_FOLDER: &str = "DCIM";
 const CHUNK: usize = 1024 * 1024;
 
 pub struct Drive {
@@ -31,20 +31,13 @@ impl Drive {
 }
 
 impl Source for Drive {
-    fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Vec<SourceFile>> {
-        let mut scopes = Scopes::default();
-        if self.root.join(CAMERA_FOLDER).is_dir() {
-            scopes.add(CAMERA_FOLDER.into());
-        } else {
-            scopes = Scopes::everything();
-        }
-        let scan = scan(&self.root, &scopes).map_err(|error| self.explain(&error))?;
-        if let Some(folder) = scan.unreadable.first() {
-            let missing = io::Error::other(format!("{} is not readable", folder.display()));
-            return Err(self.explain(&missing));
+    fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {
+        let scan = scan(&self.root, &Scopes::everything()).map_err(|error| self.explain(&error))?;
+        if !self.root.is_dir() {
+            return Err(Error::Disconnected);
         }
         on_found(u64::try_from(scan.found.len()).unwrap_or(u64::MAX))?;
-        Ok(scan
+        let files = scan
             .found
             .into_iter()
             .map(|found| SourceFile {
@@ -52,7 +45,14 @@ impl Source for Drive {
                 path: found.path,
                 bytes: found.stamp.bytes,
             })
-            .collect())
+            .collect();
+        Ok(Listing {
+            files,
+            left_out: LeftOut {
+                kinds: scan.others,
+                unreadable: scan.unreadable,
+            },
+        })
     }
 
     fn read(

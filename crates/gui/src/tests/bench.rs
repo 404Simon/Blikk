@@ -132,7 +132,7 @@ impl Bench {
             answered: 0,
             folder,
         };
-        bench.tell(Event::Snapshot(snapshot));
+        bench.tell(Event::Snapshot(Box::new(snapshot)));
         bench.wait_until("loading", |bench| bench.rt.state.is_loaded);
         bench
     }

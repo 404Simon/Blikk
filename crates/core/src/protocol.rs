@@ -82,7 +82,7 @@ pub struct Snapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
-    Snapshot(Snapshot),
+    Snapshot(Box<Snapshot>),
     Libraries(Vec<Library>),
     NewDrives(Vec<Drive>),
     Albums(Vec<Album>),

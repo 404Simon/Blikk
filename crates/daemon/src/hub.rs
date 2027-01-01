@@ -189,7 +189,7 @@ impl Hub {
             import: state.import.clone(),
             shots: state.shots.clone(),
         };
-        drop(listener.send(Arc::new(Frame::Event(Event::Snapshot(snapshot)))));
+        drop(listener.send(Arc::new(Frame::Event(Event::Snapshot(Box::new(snapshot))))));
         state.listeners.push(listener);
         frames
     }

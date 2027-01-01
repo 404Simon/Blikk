@@ -7,13 +7,14 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::ops::ControlFlow;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
+use blikk_core::import::LeftOut;
 use proptest::prelude::*;
 use tempfile::TempDir;
 
@@ -21,7 +22,7 @@ use crate::confine;
 use crate::drive::Drive;
 use crate::process::{Address, Opening, Remote, run};
 use crate::shelf::{Placing, Shelf, UNFINISHED};
-use crate::source::{Error, Result, Source, SourceFile};
+use crate::source::{Error, Listing, Result, Source, SourceFile};
 
 const TAKEN: Duration = Duration::from_secs(1_700_000_000);
 
@@ -32,8 +33,11 @@ struct Phone {
 }
 
 impl Source for Phone {
-    fn list(&mut self, _: &mut dyn FnMut(u64) -> Result<()>) -> Result<Vec<SourceFile>> {
-        Ok(self.files.keys().map(|path| self.file(path)).collect())
+    fn list(&mut self, _: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {
+        Ok(Listing {
+            files: self.files.keys().map(|path| self.file(path)).collect(),
+            left_out: LeftOut::default(),
+        })
     }
 
     fn read(
@@ -296,7 +300,7 @@ fn a_file_that_was_replaced_on_the_card_is_refused() {
         .unwrap();
 
     let mut shelf = Shelf::open(library.0.path()).unwrap();
-    let fetched = shelf.fetch(&mut drive, &listed[0], &mut |_| Ok(()));
+    let fetched = shelf.fetch(&mut drive, &listed.files[0], &mut |_| Ok(()));
 
     assert!(matches!(fetched, Err(Error::Changed)));
     assert!(library.contents().is_empty());
@@ -387,15 +391,33 @@ impl Desk {
 
 #[test]
 fn a_card_is_imported_by_a_confined_process() {
-    let card = Library::with(&[("DCIM/100/a.jpg", "sea"), ("notes.jpg", "no photo")]);
+    let card = Library::with(&[
+        ("DCIM/100/a.jpg", "sea"),
+        ("PRIVATE/CLIP/b.MP4", "film"),
+        ("DCIM/100/c.xyz", "raw"),
+        ("d.XYZ", "raw"),
+        (".Trash/e.jpg", "old"),
+    ]);
+    let hidden = card.0.path().join("lost+found");
+    fs::create_dir(&hidden).unwrap();
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).unwrap();
     let library = Library::with(&[]);
     let mut desk = Desk::open(&card, &library);
     let on_progress = &mut |_| ControlFlow::Continue(());
 
-    let files = desk.remote().list(on_progress).unwrap();
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0].path, Path::new("DCIM/100/a.jpg"));
-    let fetched = desk.remote().fetch(files, on_progress).unwrap();
+    let mut listing = desk.remote().list(on_progress).unwrap();
+    listing
+        .files
+        .sort_by(|one, other| one.path.cmp(&other.path));
+    let paths = listing.files.iter().map(|file| file.path.as_path());
+    assert!(paths.eq(["DCIM/100/a.jpg", "PRIVATE/CLIP/b.MP4"].map(Path::new)));
+    let left_out = LeftOut {
+        kinds: [("XYZ".to_owned(), 2)].into(),
+        unreadable: vec!["lost+found".into()],
+    };
+    assert_eq!(listing.left_out, left_out);
+    listing.files.truncate(1);
+    let fetched = desk.remote().fetch(listing.files, on_progress).unwrap();
     let placing = Placing {
         fetched: fetched[0].clone(),
         name: "a.jpg".into(),
@@ -418,7 +440,8 @@ fn a_cancelled_copy_leaves_nothing_and_the_next_one_works() {
     let files = desk
         .remote()
         .list(&mut |_| ControlFlow::Continue(()))
-        .unwrap();
+        .unwrap()
+        .files;
     let (photo, video) = (files[0].clone(), files[1].clone());
 
     let cancelled = desk

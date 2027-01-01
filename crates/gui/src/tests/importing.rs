@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use blikk_core::import::{
-    AlbumChoice, Copying, Device, Folder, Import, Shot, ShotId, ShotKind, ShotState, Source, Stage,
+    AlbumChoice, Copying, Device, Folder, Import, LeftOut, Shot, ShotId, ShotKind, ShotState,
+    Source, Stage,
 };
 use blikk_core::item::{AlbumId, LibraryId, LocalTime, Presence};
 use blikk_core::protocol::{Copy, Event, Request, Response, Snapshot};
@@ -28,6 +29,7 @@ fn import(stage: Stage) -> Import {
         copied: 0,
         failed: 0,
         left_over: 0,
+        left_out: LeftOut::default(),
     }
 }
 
@@ -130,6 +132,14 @@ fn ids(ids: impl IntoIterator<Item = u32>) -> Vec<ShotId> {
     ids.into_iter().map(ShotId).collect()
 }
 
+fn left_out() -> LeftOut {
+    let kinds = [("CTG", 2), ("CRW", 1200), ("XML", 3), ("", 1), ("TXT", 1)];
+    LeftOut {
+        kinds: kinds.map(|(kind, count)| (kind.to_owned(), count)).into(),
+        unreadable: vec!["lost+found".into(), "private".into()],
+    }
+}
+
 fn missing() -> Vec<ShotId> {
     ids((0..6).chain([9]))
 }
@@ -181,6 +191,13 @@ fn every_step_of_an_import_is_accessible_and_fits_the_window() {
                 "left over",
                 Import {
                     left_over: 1200,
+                    ..import(Stage::Ready)
+                },
+            ),
+            (
+                "left out",
+                Import {
+                    left_out: left_out(),
                     ..import(Stage::Ready)
                 },
             ),
@@ -495,10 +512,10 @@ fn an_import_that_ends_in_sight_leads_back() {
 #[test]
 fn an_import_that_closed_while_the_service_was_away_leads_back() {
     let mut bench = listed();
-    bench.tell(Event::Snapshot(Snapshot {
+    bench.tell(Event::Snapshot(Box::new(Snapshot {
         import: Some(import(Stage::Closed)),
         ..with_camera()
-    }));
+    })));
     assert_eq!(bench.rt.state.route, Route::Photos);
 }
 
@@ -556,6 +573,16 @@ fn an_empty_card_is_not_called_imported() {
     bench.tell(Event::Shots(Vec::new()));
     bench.tell(Event::Import(Some(import(Stage::Ready))));
     assert!(bench.shows("There are no photos or videos on CANON."));
+}
+
+#[test]
+fn files_that_are_left_out_are_named() {
+    let mut bench = listed();
+    bench.tell(Event::Import(Some(Import {
+        left_out: left_out(),
+        ..import(Stage::Ready)
+    })));
+    assert!(bench.shows("Could not read lost+found and 1 more. Files not shown: 1,200 CRW, 3 XML, 2 CTG, 1 unnamed, 1 more"));
 }
 
 #[test]

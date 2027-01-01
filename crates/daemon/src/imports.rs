@@ -11,7 +11,7 @@ use std::{fs, io, thread};
 
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::{
-    AlbumChoice, Copying, Device, Import, Shot, ShotId, ShotState, Source, Stage,
+    AlbumChoice, Copying, Device, Import, LeftOut, Shot, ShotId, ShotState, Source, Stage,
 };
 use blikk_core::item::{LibraryId, LocalTime};
 use blikk_core::protocol::{Copy, Event};
@@ -206,13 +206,14 @@ impl Session {
         importer: &mut Importer,
     ) -> Result<(), End> {
         hub.change_import(self, |import| import.stage = Stage::Listing { found: 0 });
-        let files = importer
+        let listing = importer
             .list(&mut |found| {
                 hub.change_import(self, |import| import.stage = Stage::Listing { found });
                 unless(!self.is_watched.load(Ordering::Relaxed))
             })
             .map_err(End::of_listing)?;
-        let shots = Shots::group(files);
+        hub.change_import(self, |import| import.left_out = listing.left_out);
+        let shots = Shots::group(listing.files);
         self.recognise(hub, &shots, importer)?;
         let listed = self.listed.get_or_init(|| Listed { root, shots });
         hub.show_shots(self, &listed.shots)?;
@@ -450,6 +451,7 @@ impl Hub {
             copied: 0,
             failed: 0,
             left_over: 0,
+            left_out: LeftOut::default(),
         }));
         let before = state.importing.take();
         let hub = Arc::clone(hub);

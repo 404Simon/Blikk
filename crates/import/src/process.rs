@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::confine;
 use crate::drive::Drive;
 use crate::shelf::{Placing, Shelf};
-use crate::source::{Error, Result, Source, SourceFile};
+use crate::source::{Error, Listing, Result, Source, SourceFile};
 
 pub const COMMAND: &str = "import";
 const DEVICES: &str = "/dev";
@@ -48,7 +48,7 @@ pub enum Order {
 pub enum Report {
     Progress(u64),
     Opened,
-    Listed(Vec<SourceFile>),
+    Listed(Listing),
     Compared(Vec<Option<Fingerprint>>),
     Fetched(Vec<PathBuf>),
     Placed(Vec<PathBuf>),
@@ -237,11 +237,11 @@ impl<R: Read, W: Write> Remote<R, W> {
         Ok(remote)
     }
 
-    pub fn list(&mut self, on_progress: &mut OnProgress) -> Answer<Vec<SourceFile>> {
-        let Report::Listed(files) = self.ask(&Order::List, on_progress)? else {
+    pub fn list(&mut self, on_progress: &mut OnProgress) -> Answer<Listing> {
+        let Report::Listed(listing) = self.ask(&Order::List, on_progress)? else {
             return Err(unexpected());
         };
-        Ok(files)
+        Ok(listing)
     }
 
     pub fn compare(

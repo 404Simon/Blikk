@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 use std::path::{Component, Path, PathBuf};
 
@@ -85,6 +86,13 @@ pub struct Import {
     pub copied: u64,
     pub failed: u64,
     pub left_over: u64,
+    pub left_out: LeftOut,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub kinds: BTreeMap<String, u64>,
+    pub unreadable: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
