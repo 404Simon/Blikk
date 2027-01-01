@@ -1,4 +1,5 @@
 mod bench;
+mod importing;
 mod viewer;
 
 use blikk_core::item::{AlbumId, Drive, ItemId, Presence, Progress, Thumbnail};
@@ -16,6 +17,23 @@ fn usual(count: i64, per_day: i64) -> Bench {
     Bench::new(SIZE, true, snapshot(photos(count, per_day)))
 }
 
+fn all_problems(
+    mut visit: impl FnMut((f32, f32), bool, &mut dyn FnMut(&Bench, &str)),
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for size in SIZES {
+        for dark in [false, true] {
+            visit(size, dark, &mut |bench, what| {
+                let found = bench.problems(size.0).into_iter();
+                problems.extend(
+                    found.map(|problem| format!("{what} at {size:?}, dark {dark}: {problem}")),
+                );
+            });
+        }
+    }
+    problems
+}
+
 fn drive(name: &str) -> Drive {
     Drive {
         volume: format!("volume of {name}"),
@@ -31,56 +49,44 @@ fn with_drive(presence: Presence) -> Snapshot {
         albums: vec![album(1, &[2, 8])],
         new_drives: vec![drive("SANDISK")],
         items,
+        ..Snapshot::default()
     }
 }
 
 #[test]
 fn every_screen_is_accessible_and_fits_the_window() {
-    let mut problems = Vec::new();
-    for size in SIZES {
-        for dark in [false, true] {
-            let mut bench = Bench::new(size, dark, with_drive(Presence::Offline));
-            let mut check = |bench: &mut Bench, what: &str| {
-                let found = bench.problems(size.0);
-                problems.extend(
-                    found
-                        .into_iter()
-                        .map(|problem| format!("{what} at {size:?}, dark {dark}: {problem}")),
-                );
-            };
-            check(&mut bench, "photos");
-            bench.click("check-1");
-            check(&mut bench, "selection");
-            bench.click("add-to-album");
-            check(&mut bench, "album choice");
-            bench.click("choose-new");
-            check(&mut bench, "new album");
-            bench.press(Key::Escape);
-            bench.click("go-albums");
-            check(&mut bench, "albums");
-            bench.click("album-1");
-            check(&mut bench, "album");
-            bench.click("go-settings");
-            check(&mut bench, "settings");
-            bench.click("go-photos");
-            bench.click("toggle-sidebar");
-            check(&mut bench, "without labels");
-            bench.press(Key::Escape);
-            bench.click("photo-2");
-            bench.answer_open();
-            check(&mut bench, "viewer");
-            bench.click("viewer-info");
-            check(&mut bench, "information");
+    let problems = all_problems(|size, dark, check| {
+        let mut bench = Bench::new(size, dark, with_drive(Presence::Offline));
+        check(&bench, "photos");
+        bench.click("check-1");
+        check(&bench, "selection");
+        bench.click("add-to-album");
+        check(&bench, "album choice");
+        bench.click("choose-new");
+        check(&bench, "new album");
+        bench.press(Key::Escape);
+        bench.click("go-albums");
+        check(&bench, "albums");
+        bench.click("album-1");
+        check(&bench, "album");
+        bench.click("go-settings");
+        check(&bench, "settings");
+        bench.click("go-photos");
+        bench.click("toggle-sidebar");
+        check(&bench, "without labels");
+        bench.press(Key::Escape);
+        bench.click("photo-2");
+        bench.answer_open();
+        check(&bench, "viewer");
+        bench.click("viewer-info");
+        check(&bench, "information");
 
-            let empty = Snapshot {
-                libraries: Vec::new(),
-                albums: Vec::new(),
-                new_drives: vec![drive("SANDISK")],
-                items: Vec::new(),
-            };
-            check(&mut Bench::new(size, dark, empty), "welcome");
-        }
-    }
+        let empty = Snapshot {
+            new_drives: vec![drive("SANDISK")],
+            ..Snapshot::default()
+        };
+        check(&Bench::new(size, dark, empty), "welcome");
+    });
     assert!(problems.is_empty(), "{problems:#?}");
 }
 

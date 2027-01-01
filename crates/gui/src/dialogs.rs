@@ -3,7 +3,8 @@ use blikk_core::protocol::{Request, Response};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 
 use crate::icons::Icon;
-use crate::photos::counted;
+use crate::import_dialog::{self, ImportForm};
+use crate::numbers::counted;
 use crate::state::{Route, State};
 use crate::theme::{self, CONTROL, ICON, Palette, RADIUS};
 use crate::widgets::{Look, answers, dialog, field, pressable};
@@ -15,6 +16,8 @@ pub(crate) enum Dialog {
     ChooseAlbum(Vec<ItemId>),
     DeleteAlbum(AlbumId),
     ForgetLibrary(LibraryId),
+    ChooseLibrary,
+    Import(Box<ImportForm>),
 }
 
 #[derive(Clone)]
@@ -68,16 +71,18 @@ pub(crate) fn view(s: &State, p: &Palette, open: &Dialog, height: f32) -> El {
             let content = col()
                 .w_full()
                 .gap(20.0)
-                .child(
-                    field(p, edit, "Name").on_edit_opt(|s: &mut State| match &mut s.dialog {
+                .child(field(p, edit, FIELD, "Name").on_edit_opt(
+                    |s: &mut State| match &mut s.dialog {
                         Some(Dialog::Name { edit, .. }) => Some(edit),
                         _ => None,
-                    }),
-                )
+                    },
+                ))
                 .child(answers(p, confirm, Look::Primary, is_ready, save_name));
             dialog(p, title, height, content)
         }
         Dialog::ChooseAlbum(items) => choose_view(s, p, items, height),
+        Dialog::ChooseLibrary => choose_library_view(s, p, height),
+        Dialog::Import(form) => import_dialog::view(s, p, form, height),
         Dialog::DeleteAlbum(album) => {
             let album = *album;
             let name = s.album(album).map_or("", |album| album.name.as_str());
@@ -163,33 +168,59 @@ fn added_to(album: &str) -> String {
     format!("Added to “{album}”")
 }
 
-fn choose_view(s: &State, p: &Palette, items: &[ItemId], height: f32) -> El {
-    let entry = |key: String, icon: Icon, name: &str, note: Option<String>| {
-        pressable(row().key(key), "button", name)
-            .w_full()
-            .h(CONTROL + 4.0)
-            .px(8.0)
-            .gap(10.0)
-            .items_center()
-            .radius(RADIUS)
-            .hover_fill(p.hover)
-            .child(icon.draw(ICON).color(p.soft))
-            .child(
-                text(name)
-                    .font(theme::BODY_STRONG)
-                    .color(p.ink)
-                    .truncate()
-                    .grow(1.0),
-            )
-            .children(note.map(|note| text(note).font(theme::SMALL).color(p.soft)))
+pub(crate) fn entry(p: &Palette, key: String, icon: Icon, name: &str, note: Option<String>) -> El {
+    pressable(row().key(key), "button", name)
+        .w_full()
+        .h(CONTROL + 4.0)
+        .px(8.0)
+        .gap(10.0)
+        .items_center()
+        .radius(RADIUS)
+        .hover_fill(p.hover)
+        .child(icon.draw(ICON).color(p.soft))
+        .child(
+            text(name)
+                .font(theme::BODY_STRONG)
+                .color(p.ink)
+                .truncate()
+                .grow(1.0),
+        )
+        .children(note.map(|note| text(note).font(theme::SMALL).color(p.soft)))
+}
+
+fn choose_library_view(s: &State, p: &Palette, height: f32) -> El {
+    let Some(source) = s.importing.source() else {
+        return dialog(p, "Import into", height, col());
     };
+    let libraries = s.import_targets(&source.device).into_iter().map(|library| {
+        let (id, source) = (library.id, source.clone());
+        let key = format!("into-{}", id.0);
+        entry(p, key, Icon::Folder, &library.name, None).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                s.dialog = None;
+                s.import_into(source.clone(), id, tx);
+            },
+        )
+    });
+    let content = col()
+        .key("library-choices")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .children(libraries);
+    dialog(p, "Import into", height, content)
+}
+
+fn choose_view(s: &State, p: &Palette, items: &[ItemId], height: f32) -> El {
     let new = items.to_vec();
-    let new = entry("choose-new".to_owned(), Icon::Plus, "New album", None)
+    let new = entry(p, "choose-new".to_owned(), Icon::Plus, "New album", None)
         .on_press(move |s: &mut State, tx: &mut Tx| name_album(s, new.clone(), tx));
     let albums = s.albums.iter().map(|album| {
         let (id, name, items) = (album.id, album.name.clone(), items.to_vec());
-        let count = counted(album.items.len());
+        let count = counted(&album.items.len());
         entry(
+            p,
             format!("choose-{}", id.0),
             Icon::Album,
             &album.name,

@@ -1,25 +1,19 @@
-use std::env;
 use std::io::{self, BufReader, BufWriter};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout};
 use std::thread;
 use std::time::Duration;
 
 use blikk_core::frame;
 use crossbeam_channel::{Receiver, Sender, after, bounded, never, select_biased, unbounded};
 
+use crate::launcher::helper;
 use crate::worker::{self, Outcome, Task};
 
 const IDLE: Duration = Duration::from_secs(3);
 const FREE_LARGE_BUFFERS: &str =
     "glibc.malloc.mmap_threshold=262144:glibc.malloc.trim_threshold=1048576";
 const MOST_WORKERS: usize = 8;
-
-#[derive(Clone)]
-struct Setup {
-    program: PathBuf,
-    cache: PathBuf,
-}
 
 struct Order {
     index: usize,
@@ -35,10 +29,6 @@ pub(crate) struct Pool {
 
 impl Pool {
     pub(crate) fn start(cache: &Path) -> io::Result<Self> {
-        let setup = Setup {
-            program: env::current_exe()?,
-            cache: cache.to_owned(),
-        };
         let size = thread::available_parallelism()?
             .get()
             .div_ceil(2)
@@ -46,10 +36,10 @@ impl Pool {
         let (urgent, urgent_orders) = unbounded();
         let (steady, steady_orders) = unbounded();
         for _ in 0..size {
-            let setup = setup.clone();
+            let cache = cache.to_owned();
             let urgent_orders = urgent_orders.clone();
             let steady_orders = steady_orders.clone();
-            thread::spawn(move || attend(&setup, &urgent_orders, &steady_orders));
+            thread::spawn(move || attend(&cache, &urgent_orders, &steady_orders));
         }
         Ok(Self {
             size,
@@ -93,7 +83,7 @@ impl Pool {
     }
 }
 
-fn attend(setup: &Setup, urgent: &Receiver<Order>, steady: &Receiver<Order>) {
+fn attend(cache: &Path, urgent: &Receiver<Order>, steady: &Receiver<Order>) {
     let mut worker = None;
     loop {
         let idle = if worker.is_some() {
@@ -117,7 +107,7 @@ fn attend(setup: &Setup, urgent: &Receiver<Order>, steady: &Receiver<Order>) {
         else {
             return;
         };
-        let outcome = match perform(&mut worker, setup, &task) {
+        let outcome = match perform(&mut worker, cache, &task) {
             Ok(outcome) => outcome,
             Err(error) => {
                 tracing::warn!("a worker failed at {task:?}: {error}");
@@ -129,10 +119,10 @@ fn attend(setup: &Setup, urgent: &Receiver<Order>, steady: &Receiver<Order>) {
     }
 }
 
-fn perform(worker: &mut Option<Worker>, setup: &Setup, task: &Task) -> io::Result<Outcome> {
+fn perform(worker: &mut Option<Worker>, cache: &Path, task: &Task) -> io::Result<Outcome> {
     let worker = match worker {
         Some(worker) => worker,
-        None => worker.insert(Worker::start(setup)?),
+        None => worker.insert(Worker::start(cache)?),
     };
     frame::write(&mut worker.tasks, task)?;
     frame::read(&mut worker.outcomes)?
@@ -146,13 +136,10 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(setup: &Setup) -> io::Result<Self> {
-        let mut process = Command::new(&setup.program)
-            .arg(worker::COMMAND)
-            .env("XDG_CACHE_HOME", &setup.cache)
+    fn start(cache: &Path) -> io::Result<Self> {
+        let mut process = helper(worker::COMMAND)
+            .env("XDG_CACHE_HOME", cache)
             .env("GLIBC_TUNABLES", FREE_LARGE_BUFFERS)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
             .spawn()?;
         let missing = || io::Error::other("the worker has no pipe");
         Ok(Self {

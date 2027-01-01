@@ -109,9 +109,9 @@ pub(crate) fn progress(p: &Palette, label: &str, share: f32) -> El {
         .child(el().h(4.0).w_frac(share).radius(2.0).fill(p.accent))
 }
 
-pub(crate) fn field(p: &Palette, edit: &TextEdit, label: &str) -> El {
+pub(crate) fn field(p: &Palette, edit: &TextEdit, key: &str, label: &str) -> El {
     text_input(edit, theme::BODY)
-        .key("dialog-field")
+        .key(key)
         .label(label)
         .color(p.ink)
         .caret(p.ink, p.accent.alpha(0.35))

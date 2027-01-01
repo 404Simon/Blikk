@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use blikk_core::client::{Answer, Client, Listener};
+use blikk_core::import::{Import, Shot, Source};
 use blikk_core::item::{Album, Drive, Item, Library, LibraryId, Presence, Thumbnail};
 use blikk_core::paths::Paths;
 use blikk_core::protocol::{Event, Request, Response};
@@ -36,6 +37,9 @@ pub(crate) struct View {
     pub(crate) libraries: Vec<Library>,
     pub(crate) albums: Vec<Album>,
     pub(crate) new_drives: Vec<Drive>,
+    pub(crate) sources: Vec<Source>,
+    pub(crate) import: Option<Import>,
+    pub(crate) shots: Vec<Shot>,
 }
 
 impl View {
@@ -48,6 +52,9 @@ impl View {
             libraries: Vec::new(),
             albums: Vec::new(),
             new_drives: Vec::new(),
+            sources: Vec::new(),
+            import: None,
+            shots: Vec::new(),
         }
     }
 
@@ -60,25 +67,48 @@ impl View {
             .map_err(|error| error.to_string())?
     }
 
+    pub(crate) fn leave_right_after(self, request: Request) {
+        self.client.send(request, drop);
+    }
+
     pub(crate) fn wait_until(&mut self, what: &str, is_done: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + TIMEOUT;
         while !is_done(self) {
             let left = deadline.saturating_duration_since(Instant::now());
-            let event = self
-                .events
-                .recv_timeout(left)
-                .unwrap_or_else(|_| panic!("{what} did not happen: {:?}", self.timeline));
+            let event = self.events.recv_timeout(left).unwrap_or_else(|_| {
+                panic!(
+                    "{what} did not happen: {:?} {:?}",
+                    self.timeline, self.import
+                )
+            });
             match event.expect("the service is running") {
                 Event::Snapshot(snapshot) => {
                     self.timeline = Timeline::new(snapshot.items);
                     self.libraries = snapshot.libraries;
                     self.albums = snapshot.albums;
                     self.new_drives = snapshot.new_drives;
+                    self.sources = snapshot.sources;
+                    self.import = snapshot.import;
+                    self.shots = snapshot.shots;
                 }
                 Event::Libraries(libraries) => self.libraries = libraries,
                 Event::Albums(albums) => self.albums = albums,
                 Event::NewDrives(drives) => self.new_drives = drives,
                 Event::Items(change) => self.timeline.apply(change),
+                Event::Sources(sources) => self.sources = sources,
+                Event::Import(import) => {
+                    let copying = import.as_ref().and_then(|import| import.copying);
+                    let copying = copying.unwrap_or_default();
+                    assert!(copying.done <= copying.total, "{copying:?}");
+                    assert!(copying.done_bytes <= copying.total_bytes, "{copying:?}");
+                    self.import = import;
+                }
+                Event::Shots(shots) => self.shots = shots,
+                Event::ShotStates(states) => {
+                    for (id, state) in states {
+                        self.shots[usize::try_from(id.0).unwrap()].state = state;
+                    }
+                }
             }
         }
     }
@@ -113,6 +143,7 @@ impl View {
 pub(crate) struct Bench {
     folder: TempDir,
     pub(crate) paths: Paths,
+    program: PathBuf,
     service: Option<Child>,
 }
 
@@ -134,13 +165,37 @@ impl Bench {
         Self {
             folder,
             paths,
+            program: PathBuf::from(env!("CARGO_BIN_EXE_blikk")),
             service: None,
         }
     }
 
     pub(crate) fn launch(mut self) -> Self {
-        self.service = Some(launch(self.folder.path(), &self.paths, &self.bus()));
+        self.service = Some(self.spawn());
         self
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this copies the program, not a photo"
+    )]
+    pub(crate) fn launch_copy(mut self) -> Self {
+        let copy = self.beside("blikk");
+        fs::copy(&self.program, &copy).unwrap();
+        self.program = copy;
+        self.launch()
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this removes the copied program, not a photo"
+    )]
+    pub(crate) fn remove_program(&self) {
+        fs::remove_file(&self.program).unwrap();
+    }
+
+    fn spawn(&self) -> Child {
+        launch(&self.program, self.folder.path(), &self.paths, &self.bus())
     }
 
     pub(crate) fn bus(&self) -> PathBuf {
@@ -156,7 +211,7 @@ impl Bench {
 
     pub(crate) fn kill_and_restart(&mut self) {
         self.stop();
-        self.service = Some(launch(self.folder.path(), &self.paths, &self.bus()));
+        self.service = Some(self.spawn());
     }
 
     pub(crate) fn process(&self) -> u32 {
@@ -183,12 +238,11 @@ impl Bench {
     }
 
     pub(crate) fn photo(&self, name: &str, shade: u8) -> PathBuf {
-        let path = self.pictures().join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        RgbImage::from_pixel(64, 48, Rgb([shade, 90, 90]))
-            .save(&path)
-            .unwrap();
-        path
+        photo(&self.pictures().join(name), shade)
+    }
+
+    pub(crate) fn beside(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
     }
 
     pub(crate) fn contents(&self) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -209,6 +263,14 @@ impl Bench {
     }
 }
 
+pub(crate) fn photo(path: &Path, shade: u8) -> PathBuf {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    RgbImage::from_pixel(64, 48, Rgb([shade, 90, 90]))
+        .save(path)
+        .unwrap();
+    path.to_owned()
+}
+
 pub(crate) fn wait_until(what: &str, is_done: impl Fn() -> bool) {
     let deadline = Instant::now() + TIMEOUT;
     while !is_done() {
@@ -223,8 +285,8 @@ impl Drop for Bench {
     }
 }
 
-fn launch(root: &Path, paths: &Paths, bus: &Path) -> Child {
-    let mut service = Command::new(env!("CARGO_BIN_EXE_blikk"))
+fn launch(program: &Path, root: &Path, paths: &Paths, bus: &Path) -> Child {
+    let mut service = Command::new(program)
         .arg("daemon")
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_CACHE_HOME", root.join("cache"))

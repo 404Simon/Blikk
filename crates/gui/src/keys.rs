@@ -2,7 +2,7 @@ use rune::{Key, KeyEvent, Mods, Tx};
 
 use crate::layout::RowStep;
 use crate::photos::{item_key, item_of_key};
-use crate::state::State;
+use crate::state::{Route, State};
 
 const ZOOM_STEP: f32 = 1.5;
 
@@ -20,6 +20,9 @@ pub(crate) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.is_command('b') {
         s.toggle_sidebar(tx);
         return true;
+    }
+    if s.route == Route::Import {
+        return in_import(s, event);
     }
     if s.shown.is_empty() {
         return false;
@@ -47,6 +50,18 @@ pub(crate) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }),
         _ => false,
     }
+}
+
+fn in_import(s: &mut State, event: &KeyEvent) -> bool {
+    if event.is_command('a') {
+        s.select_new_shots();
+        return true;
+    }
+    let clears = event.key == Key::Escape && !s.importing.selection.is_empty();
+    if clears {
+        s.importing.selection.clear();
+    }
+    clears
 }
 
 fn move_focus(

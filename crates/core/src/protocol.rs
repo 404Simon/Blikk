@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::import::{AlbumChoice, Device, Folder, Import, Shot, ShotId, ShotState, Source};
 use crate::item::{Album, AlbumId, Drive, Item, ItemId, Library, LibraryId};
 use crate::timeline::Change;
 
@@ -31,6 +32,21 @@ pub enum Request {
     AddToAlbum { album: AlbumId, items: Vec<ItemId> },
     RemoveFromAlbum { album: AlbumId, items: Vec<ItemId> },
     Open(ItemId),
+    Locate(LibraryId),
+    ChooseFolder { library: LibraryId, folder: PathBuf },
+    OpenImport { device: Device, library: LibraryId },
+    LeaveImport,
+    Preview(ShotId),
+    Copy(Copy),
+    ContinueCopying,
+    StopCopying,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Copy {
+    pub shots: Vec<ShotId>,
+    pub folder: Option<Folder>,
+    pub album: Option<AlbumChoice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +56,9 @@ pub enum Response {
     DriveOpened(PathBuf),
     AlbumCreated(AlbumId),
     Opened(Opened),
+    Located(PathBuf),
+    FolderChosen(Folder),
+    Previewed(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,12 +69,15 @@ pub struct Opened {
     pub bytes: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub libraries: Vec<Library>,
     pub new_drives: Vec<Drive>,
     pub albums: Vec<Album>,
     pub items: Vec<Item>,
+    pub sources: Vec<Source>,
+    pub import: Option<Import>,
+    pub shots: Vec<Shot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +87,10 @@ pub enum Event {
     NewDrives(Vec<Drive>),
     Albums(Vec<Album>),
     Items(Change),
+    Sources(Vec<Source>),
+    Import(Option<Import>),
+    Shots(Vec<Shot>),
+    ShotStates(Vec<(ShotId, ShotState)>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

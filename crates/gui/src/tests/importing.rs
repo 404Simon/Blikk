@@ -1,0 +1,439 @@
+use std::path::{Path, PathBuf};
+
+use blikk_core::import::{
+    AlbumChoice, Copying, Device, Folder, Import, Shot, ShotId, ShotKind, ShotState, Source, Stage,
+};
+use blikk_core::item::{AlbumId, LibraryId, LocalTime, Presence};
+use blikk_core::protocol::{Copy, Event, Request, Response, Snapshot};
+use rune::{FileDialogKind, Key, Mods};
+
+use super::bench::{Bench, START, library, photos, snapshot};
+use super::{all_problems, drive};
+use crate::SIZE;
+use crate::drives::source_of;
+use crate::state::Route;
+
+const ROOT: &str = "/home/ada/Pictures";
+
+fn camera() -> Source {
+    source_of(&drive("CANON"))
+}
+
+fn import(stage: Stage) -> Import {
+    Import {
+        source: camera(),
+        library: LibraryId(1),
+        stage,
+        copying: None,
+        copied: 0,
+        failed: 0,
+        left_over: 0,
+    }
+}
+
+fn shot(id: u32, state: ShotState) -> Shot {
+    Shot {
+        id: ShotId(id),
+        kind: match id % 3 {
+            0 => ShotKind::Photo,
+            1 => ShotKind::Live,
+            _ => ShotKind::Video,
+        },
+        taken: LocalTime(START - i64::from(id)),
+        bytes: 1_000_000,
+        state,
+    }
+}
+
+fn shots() -> Vec<Shot> {
+    let mut shots: Vec<_> = (0..6).map(|id| shot(id, ShotState::New)).collect();
+    shots.extend([
+        shot(6, ShotState::Known),
+        shot(7, ShotState::Waiting),
+        shot(8, ShotState::Copied),
+        shot(9, ShotState::Failed("the file cannot be read".to_owned())),
+    ]);
+    shots
+}
+
+fn with_camera() -> Snapshot {
+    Snapshot {
+        sources: vec![camera()],
+        new_drives: vec![drive("CANON")],
+        ..snapshot(photos(3, 3))
+    }
+}
+
+fn order(bench: &mut Bench) -> Request {
+    loop {
+        let request = bench.request();
+        if !matches!(request, Request::Preview(_)) {
+            return request;
+        }
+    }
+}
+
+fn open_at(size: (f32, f32), dark: bool) -> Bench {
+    let mut bench = Bench::new(size, dark, with_camera());
+    bench.click("go-source-0");
+    assert_eq!(
+        order(&mut bench),
+        Request::OpenImport {
+            device: camera().device,
+            library: LibraryId(1),
+        }
+    );
+    bench.tell(Event::Import(Some(import(Stage::Connecting))));
+    bench.answer(Ok(Response::Done));
+    bench
+}
+
+fn listed_at(size: (f32, f32), dark: bool) -> Bench {
+    let mut bench = open_at(size, dark);
+    bench.tell(Event::Shots(shots()));
+    bench.tell(Event::Import(Some(import(Stage::Ready))));
+    bench
+}
+
+fn listed() -> Bench {
+    listed_at(SIZE, true)
+}
+
+fn choose_folder(bench: &mut Bench, folder: &str) {
+    assert_eq!(order(bench), Request::Locate(LibraryId(1)));
+    bench.answer(Ok(Response::Located(ROOT.into())));
+    let (kind, options) = bench.rt.file_dialog().unwrap();
+    assert_eq!(kind, FileDialogKind::Folder);
+    assert!(options.directory.as_ref().unwrap().starts_with(ROOT));
+    let chosen = Path::new(ROOT).join(folder);
+    bench.rt.resolve_file_dialog(Some(chosen.clone())).unwrap();
+    bench.settle();
+    let request = Request::ChooseFolder {
+        library: LibraryId(1),
+        folder: chosen,
+    };
+    assert_eq!(order(bench), request);
+}
+
+fn chosen(folder: &str) -> Folder {
+    PathBuf::from(folder).try_into().unwrap()
+}
+
+fn copy_of(bench: &mut Bench) -> Copy {
+    let Request::Copy(copy) = order(bench) else {
+        panic!("nothing was copied");
+    };
+    copy
+}
+
+fn ids(ids: impl IntoIterator<Item = u32>) -> Vec<ShotId> {
+    ids.into_iter().map(ShotId).collect()
+}
+
+#[test]
+fn every_step_of_an_import_is_accessible_and_fits_the_window() {
+    let problems = all_problems(|size, dark, check| {
+        let mut bench = open_at(size, dark);
+        check(&bench, "connecting");
+        bench.tell(Event::Import(Some(import(Stage::Listing { found: 1200 }))));
+        check(&bench, "listing");
+        let comparing = Stage::Comparing {
+            done: 1200,
+            total: 4800,
+        };
+        bench.tell(Event::Import(Some(import(comparing))));
+        check(&bench, "comparing");
+        bench.tell(Event::Shots(shots()));
+        bench.tell(Event::Import(Some(import(Stage::Ready))));
+        check(&bench, "shots");
+        bench.click("toggle-known");
+        check(&bench, "known shots");
+        bench.click("import-all");
+        check(&bench, "import dialog");
+        bench.click("one-folder");
+        choose_folder(&mut bench, "Trips/Norway");
+        bench.answer(Ok(Response::FolderChosen(chosen("Trips/Norway"))));
+        bench.reveal("to-album");
+        bench.click("to-album");
+        check(&bench, "folder and album");
+        bench.press(Key::Escape);
+        check(&bench, "chosen shots");
+
+        let copying = Copying {
+            done: 1200,
+            total: 4800,
+            done_bytes: 3_000_000_000,
+            total_bytes: 12_000_000_000,
+        };
+        for (what, notice) in [
+            (
+                "copying",
+                Import {
+                    copying: Some(copying),
+                    ..import(Stage::Ready)
+                },
+            ),
+            (
+                "left over",
+                Import {
+                    left_over: 1200,
+                    ..import(Stage::Ready)
+                },
+            ),
+            (
+                "done",
+                Import {
+                    copied: 1200,
+                    failed: 3,
+                    ..import(Stage::Ready)
+                },
+            ),
+        ] {
+            bench.tell(Event::Import(Some(notice)));
+            check(&bench, what);
+        }
+        bench.tell(Event::Shots(Vec::new()));
+        check(&bench, "nothing new");
+        let reason = "CANON was disconnected".to_owned();
+        bench.tell(Event::Import(Some(import(Stage::Failed(reason)))));
+        check(&bench, "failed");
+    });
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn a_new_drive_leads_to_its_import() {
+    let mut bench = Bench::new(SIZE, true, with_camera());
+    bench.click("drive-import");
+
+    assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
+    assert_eq!(bench.rt.state.route, Route::Import);
+    assert!(!bench.has("drive"));
+}
+
+#[test]
+fn a_drive_is_not_offered_while_it_is_imported_from() {
+    let bench = listed();
+    assert!(!bench.has("drive"));
+}
+
+#[test]
+fn a_drive_is_not_imported_into_itself() {
+    let Device::Drive { volume } = camera().device;
+    let mut on_camera = library(1, Presence::Online);
+    on_camera.place = blikk_core::item::Place::Drive {
+        volume,
+        folder: PathBuf::from("DCIM"),
+    };
+    let mut bench = Bench::new(
+        SIZE,
+        true,
+        Snapshot {
+            libraries: vec![on_camera],
+            ..with_camera()
+        },
+    );
+    assert!(!bench.has("drive-import"));
+    bench.click("go-source-0");
+
+    assert_eq!(bench.rt.state.route, Route::Photos);
+    assert!(bench.shows("Add a folder for your photos first"));
+}
+
+#[test]
+fn an_import_that_cannot_be_opened_leads_back() {
+    let mut bench = Bench::new(SIZE, true, with_camera());
+    bench.click("go-source-0");
+    order(&mut bench);
+    bench.answer(Err("connect the drive first".to_owned()));
+
+    assert_eq!(bench.rt.state.route, Route::Photos);
+    assert!(bench.shows("Connect the drive first"));
+}
+
+#[test]
+fn everything_new_goes_into_a_folder_for_each_day() {
+    let mut bench = listed();
+    bench.click("import-all");
+    bench.press(Key::Enter);
+
+    let copy = copy_of(&mut bench);
+    assert_eq!(copy.shots, ids(0..6));
+    assert_eq!((copy.folder, copy.album), (None, None));
+    bench.answer(Ok(Response::Done));
+    let waiting = ids(0..6).into_iter().map(|id| (id, ShotState::Waiting));
+    bench.tell(Event::ShotStates(waiting.collect()));
+    assert!(!bench.has("selection-bar"));
+    assert!(!bench.has("import-all"));
+}
+
+#[test]
+fn chosen_shots_go_into_a_picked_folder_and_a_new_album() {
+    let mut bench = listed();
+    bench.click("check-4");
+    bench.click("shot-2");
+    assert!(bench.shows("2 selected, 2.0 MB"));
+    bench.click("import-selected");
+    bench.click("one-folder");
+    choose_folder(&mut bench, "Trips/Oslo");
+    bench.answer(Ok(Response::FolderChosen(chosen("Trips/Oslo"))));
+    assert!(bench.shows("Library 1/Trips/Oslo"));
+    bench.click("to-album");
+    bench.write("Oslo");
+    assert!(bench.shows("Creates a new album"));
+    bench.click("confirm");
+
+    let copy = copy_of(&mut bench);
+    assert_eq!(copy.shots, ids([2, 4]));
+    assert_eq!(copy.folder, Some(chosen("Trips/Oslo")));
+    assert_eq!(copy.album, Some(AlbumChoice::New("Oslo".to_owned())));
+}
+
+#[test]
+fn a_refused_or_cancelled_folder_changes_nothing() {
+    let mut bench = listed();
+    bench.click("import-all");
+    bench.click("one-folder");
+    choose_folder(&mut bench, "../elsewhere");
+    bench.answer(Err("this folder is not in the library".to_owned()));
+    assert!(bench.shows("This folder is not in the library"));
+
+    bench.click("one-folder");
+    assert_eq!(order(&mut bench), Request::Locate(LibraryId(1)));
+    bench.answer(Ok(Response::Located(ROOT.into())));
+    bench.rt.resolve_file_dialog(None).unwrap();
+    bench.settle();
+    bench.click("confirm");
+    assert_eq!(copy_of(&mut bench).folder, None);
+}
+
+#[test]
+fn another_folder_or_none_can_be_picked_later() {
+    let mut bench = listed();
+    bench.click("import-all");
+    for folder in ["Trips/Rome", "Trips/Norway"] {
+        bench.click("one-folder");
+        choose_folder(&mut bench, folder);
+        bench.answer(Ok(Response::FolderChosen(chosen(folder))));
+        assert!(bench.shows(folder));
+    }
+    bench.click("by-day");
+    bench.click("confirm");
+    assert_eq!(copy_of(&mut bench).folder, None);
+}
+
+#[test]
+fn an_album_that_exists_can_be_picked() {
+    let mut bench = listed();
+    bench.click("import-all");
+    bench.click("to-album");
+    assert!(bench.element("confirm").unwrap().disabled);
+    bench.click("import-into-2");
+    assert!(bench.shows("They join the photos in this album"));
+    bench.click("confirm");
+    assert_eq!(
+        copy_of(&mut bench).album,
+        Some(AlbumChoice::Existing(AlbumId(2)))
+    );
+}
+
+#[test]
+fn only_what_is_missing_can_be_chosen() {
+    let mut bench = listed();
+    assert!(!bench.has("shot-6"));
+    bench.click("toggle-known");
+    assert!(bench.has("shot-6"));
+
+    bench.click("shot-6");
+    bench.click("shot-7");
+    bench.click("shot-8");
+    assert!(!bench.has("selection-bar"));
+    bench.click("shot-9");
+    assert!(bench.shows("1 selected"));
+    bench.press(Key::Escape);
+    assert!(!bench.has("selection-bar"));
+
+    bench.press_with(Key::Command('a'), Mods::CMD);
+    assert!(bench.shows("6 selected"));
+}
+
+#[test]
+fn a_running_import_shows_its_progress_and_can_be_stopped() {
+    let mut bench = listed();
+    let copying = Copying {
+        done: 2,
+        total: 5,
+        done_bytes: 2_000_000,
+        total_bytes: 5_000_000,
+    };
+    bench.tell(Event::Import(Some(Import {
+        copying: Some(copying),
+        ..import(Stage::Ready)
+    })));
+    assert!(bench.shows("Copying 2 of 5, 2.0 MB of 5.0 MB"));
+    bench.click("stop-copying");
+    assert_eq!(order(&mut bench), Request::StopCopying);
+
+    bench.click("go-photos");
+    assert_eq!(order(&mut bench), Request::LeaveImport);
+    assert!(bench.shows("2 of 5"));
+}
+
+#[test]
+fn an_interrupted_import_is_continued_or_discarded() {
+    let mut bench = listed();
+    bench.tell(Event::Import(Some(Import {
+        left_over: 4,
+        ..import(Stage::Ready)
+    })));
+    assert!(bench.shows("The last import stopped with 4 items left"));
+    bench.click("continue-copying");
+    assert_eq!(order(&mut bench), Request::ContinueCopying);
+    bench.click("forget-left-over");
+    assert_eq!(order(&mut bench), Request::StopCopying);
+}
+
+#[test]
+fn an_unplugged_camera_closes_the_dialog_and_can_be_tried_again() {
+    let mut bench = listed();
+    bench.click("import-all");
+    let reason = "CANON was disconnected".to_owned();
+    bench.tell(Event::Import(Some(import(Stage::Failed(reason)))));
+    bench.tell(Event::Shots(Vec::new()));
+    assert!(!bench.has("import-form"));
+    assert!(!bench.has("selection-bar"));
+    assert!(bench.shows("CANON was disconnected"));
+
+    bench.click("try-again");
+    assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
+}
+
+#[test]
+fn an_import_that_ends_out_of_sight_is_announced() {
+    let mut bench = listed();
+    bench.click("go-photos");
+    bench.tell(Event::Import(Some(Import {
+        copied: 6,
+        ..import(Stage::Closed)
+    })));
+    assert!(bench.shows("The import from CANON is done, 6 copied"));
+}
+
+#[test]
+fn previews_are_asked_for_a_few_at_once() {
+    let mut bench = open_at((2560.0, 1440.0), true);
+    let many = (0..5000).map(|id| shot(id, ShotState::New)).collect();
+    bench.tell(Event::Shots(many));
+    bench.tell(Event::Import(Some(import(Stage::Ready))));
+    bench.settle();
+
+    let asked = bench.waiting_requests();
+    assert_eq!(asked.len(), 24);
+    assert!(
+        asked
+            .iter()
+            .all(|request| matches!(request, Request::Preview(_)))
+    );
+    bench.answer(Err("the file cannot be read".to_owned()));
+    assert_eq!(bench.waiting_requests().len(), 1);
+}

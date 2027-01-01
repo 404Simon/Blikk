@@ -1,6 +1,7 @@
+use blikk_core::import::{Device, Source};
 use blikk_core::item::Drive;
 use blikk_core::protocol::{Request, Response};
-use rune::{El, Transition, col, row, text};
+use rune::{El, Transition, Tx, col, row, text};
 
 use crate::icons::Icon;
 use crate::shell::MARGIN;
@@ -8,7 +9,7 @@ use crate::state::State;
 use crate::theme::{self, DIALOG_RADIUS, ICON, Palette};
 use crate::widgets::{Look, button, icon_button};
 
-const WIDTH: f32 = 320.0;
+const WIDTH: f32 = 344.0;
 
 impl State {
     pub(crate) fn set_new_drives(&mut self, drives: Vec<Drive>) {
@@ -51,6 +52,15 @@ impl State {
     }
 }
 
+pub(crate) fn source_of(drive: &Drive) -> Source {
+    Source {
+        device: Device::Drive {
+            volume: drive.volume.clone(),
+        },
+        name: drive.name.clone(),
+    }
+}
+
 pub(crate) fn prompt(s: &State, p: &Palette) -> Option<El> {
     let drive = s.offered_drive()?;
     let [added, put_off, ignored] = [(); 3].map(|()| drive.volume.clone());
@@ -74,10 +84,29 @@ pub(crate) fn prompt(s: &State, p: &Palette) -> Option<El> {
                 },
             ),
         );
+    let source = source_of(drive);
+    let can_import = !s.import_targets(&source.device).is_empty();
+    let import = can_import.then(|| {
+        button(p, "drive-import", "Import", Look::Primary)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.import_from(source.clone(), tx))
+    });
+    let (note, add) = if can_import {
+        (
+            "Copy its photos into your library, or add a folder on it that stays there.",
+            Look::Quiet,
+        )
+    } else {
+        (
+            "Show its photos in Blikk. They stay on the drive.",
+            Look::Primary,
+        )
+    };
     let choices = row()
+        .flex_wrap()
         .gap(8.0)
+        .children(import)
         .child(
-            button(p, "drive-add", "Choose a folder", Look::Primary)
+            button(p, "drive-add", "Add a folder", add)
                 .on_press(move |s: &mut State| s.add_drive(added.clone())),
         )
         .child(
@@ -98,12 +127,7 @@ pub(crate) fn prompt(s: &State, p: &Palette) -> Option<El> {
             .border(1.0, p.line)
             .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()))
             .child(heading)
-            .child(
-                text("Show its photos in Blikk. They stay on the drive.")
-                    .font(theme::BODY)
-                    .color(p.soft)
-                    .wrap(),
-            )
+            .child(text(note).font(theme::BODY).color(p.soft).wrap())
             .child(choices),
     )
 }

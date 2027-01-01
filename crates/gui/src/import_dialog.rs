@@ -1,0 +1,291 @@
+use std::path::{Path, PathBuf};
+
+use blikk_core::import::{AlbumChoice, Folder, ShotId};
+use blikk_core::item::{Album, LibraryId, LocalTime};
+use blikk_core::protocol::{Copy, Request, Response};
+use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text};
+
+use crate::days::date_time;
+use crate::dialogs::{Dialog, entry};
+use crate::icons::Icon;
+use crate::numbers::counted;
+use crate::state::State;
+use crate::theme::{self, Palette, RADIUS};
+use crate::widgets::{Look, answers, dialog, field, pressable};
+
+const ALBUM: &str = "import-album";
+const MARK: f32 = 18.0;
+const INDENT: f32 = 28.0;
+const CHOICES: f32 = 200.0;
+
+pub(crate) struct ImportForm {
+    shots: Vec<ShotId>,
+    first: LocalTime,
+    library: LibraryId,
+    folder: Option<Folder>,
+    has_album: bool,
+    album: TextEdit,
+}
+
+impl ImportForm {
+    fn album(&self, albums: &[Album]) -> Option<AlbumChoice> {
+        let name = self.album.text.trim();
+        if !self.has_album || name.is_empty() {
+            return None;
+        }
+        Some(named(albums, name).map_or_else(
+            || AlbumChoice::New(name.to_owned()),
+            |album| AlbumChoice::Existing(album.id),
+        ))
+    }
+
+    fn is_ready(&self) -> bool {
+        !self.has_album || !self.album.text.trim().is_empty()
+    }
+}
+
+fn named<'a>(albums: &'a [Album], name: &str) -> Option<&'a Album> {
+    let name = name.to_lowercase();
+    albums
+        .iter()
+        .find(|album| album.name.to_lowercase() == name)
+}
+
+fn form(s: &mut State) -> Option<&mut ImportForm> {
+    match &mut s.dialog {
+        Some(Dialog::Import(form)) => Some(form),
+        _ => None,
+    }
+}
+
+pub(crate) fn open(s: &mut State, tx: &mut Tx) {
+    let Some(library) = s.importing.import.as_ref().map(|import| import.library) else {
+        return;
+    };
+    let shots = s.importing.selection.in_order(&s.importing.shown);
+    let first = s.importing.shown.iter();
+    let first = first
+        .filter(|shot| s.importing.selection.contains(shot.id))
+        .map(|shot| shot.taken)
+        .next();
+    let Some(first) = first else {
+        return;
+    };
+    s.dialog = Some(Dialog::Import(Box::new(ImportForm {
+        shots,
+        first,
+        library,
+        folder: None,
+        has_album: false,
+        album: TextEdit::new(""),
+    })));
+    tx.focus_when_shown("confirm", false);
+}
+
+fn pick_folder(s: &State, library: LibraryId) {
+    s.ask(Request::Locate(library), move |s, response, tx| {
+        let (Response::Located(root), Some(form)) = (response, form(s)) else {
+            return;
+        };
+        let chosen = form.folder.as_ref().map(|folder| root.join(folder.path()));
+        let options = FileDialogOptions {
+            title: "Choose a folder for the import".to_owned(),
+            directory: Some(chosen.unwrap_or(root)),
+            ..FileDialogOptions::default()
+        };
+        tx.open_folder(options, move |s: &mut State, answer, tx| match answer {
+            Ok(Some(folder)) => choose_folder(s, library, folder),
+            Ok(None) => {}
+            Err(error) => s.toast(error.to_string(), tx),
+        });
+    });
+}
+
+fn choose_folder(s: &State, library: LibraryId, folder: PathBuf) {
+    let request = Request::ChooseFolder { library, folder };
+    s.ask(request, |s, response, _| {
+        if let (Response::FolderChosen(folder), Some(form)) = (response, form(s)) {
+            form.folder = Some(folder);
+        }
+    });
+}
+
+pub(crate) fn view(s: &State, p: &Palette, form: &ImportForm, height: f32) -> El {
+    let library = s.library(form.library).map_or("", |library| &library.name);
+    let day = date_time(form.first).strftime("%Y/%Y-%m-%d");
+    let by_day = option(
+        p,
+        "by-day",
+        "radio",
+        "A folder for each day",
+        &format!("Like {day}"),
+        form.folder.is_none(),
+    )
+    .on_press(|s: &mut State| {
+        if let Some(form) = self::form(s) {
+            form.folder = None;
+        }
+    });
+    let chosen = form.folder.as_ref().map(|folder| {
+        let place = Path::new(library).join(folder.path());
+        format!("{}, press to change", place.display())
+    });
+    let library_id = form.library;
+    let one = option(
+        p,
+        "one-folder",
+        "radio",
+        "A folder you choose",
+        chosen
+            .as_deref()
+            .unwrap_or("Pick one or create it in the folder window"),
+        form.folder.is_some(),
+    )
+    .on_press(move |s: &mut State| pick_folder(s, library_id));
+    let to_album = option(
+        p,
+        "to-album",
+        "checkbox",
+        "Also add them to an album",
+        "Albums only point to the files",
+        form.has_album,
+    )
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        if let Some(form) = self::form(s) {
+            form.has_album = !form.has_album;
+            if form.has_album {
+                tx.focus_when_shown(ALBUM, false);
+            }
+        }
+    });
+    let album = form.has_album.then(|| album_choice(s, p, form));
+    let source = s.importing.source().map_or("", |source| &source.name);
+    let content = col()
+        .key("import-form")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .gap(4.0)
+        .scroll(ScrollSpec::default())
+        .child(
+            text(format!("Where in “{library}” should they go?"))
+                .font(theme::BODY)
+                .color(p.soft)
+                .wrap()
+                .pb(4.0),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .role("radiogroup")
+                .label("Folder")
+                .child(by_day)
+                .child(one),
+        )
+        .child(el().key("divider").w_full().h(1.0).my(8.0).fill(p.line))
+        .child(to_album)
+        .children(album)
+        .child(
+            text(format!("The files on {source} stay as they are."))
+                .key("promise")
+                .font(theme::SMALL)
+                .color(p.soft)
+                .wrap()
+                .pt(8.0),
+        );
+    let title = format!("Import {}", counted(&form.shots.len()));
+    let content = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .gap(16.0)
+        .child(content)
+        .child(answers(p, "Import", Look::Primary, form.is_ready(), start));
+    dialog(p, &title, height, content)
+}
+
+fn start(s: &mut State, _: &mut Tx) {
+    let Some(Dialog::Import(form)) = s.dialog.take() else {
+        return;
+    };
+    let album = form.album(&s.albums);
+    s.copy_shots(Copy {
+        shots: form.shots,
+        folder: form.folder,
+        album,
+    });
+}
+
+fn option(p: &Palette, key: &str, role: &'static str, label: &str, note: &str, is_on: bool) -> El {
+    let radius = if role == "radio" { MARK / 2.0 } else { 5.0 };
+    let mark = el()
+        .size(MARK, MARK)
+        .center()
+        .radius(radius)
+        .border(1.5, if is_on { p.accent } else { p.soft })
+        .fill(if is_on { p.accent } else { p.popup })
+        .children(is_on.then(|| Icon::Check.draw(12.0).color(p.on_accent)));
+    pressable(row().key(key), role, label)
+        .checked(is_on)
+        .w_full()
+        .py(8.0)
+        .px(8.0)
+        .gap(INDENT - MARK)
+        .items_start()
+        .radius(RADIUS)
+        .hover_fill(p.hover)
+        .child(mark)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(text(label).font(theme::BODY_STRONG).color(p.ink).wrap())
+                .child(text(note).font(theme::SMALL).color(p.soft).wrap()),
+        )
+}
+
+fn album_choice(s: &State, p: &Palette, form: &ImportForm) -> El {
+    let hint = match form.album(&s.albums) {
+        Some(AlbumChoice::Existing(_)) => "They join the photos in this album",
+        Some(AlbumChoice::New(_)) => "Creates a new album",
+        None => "Pick an album or type a name",
+    };
+    let input = field(p, &form.album, ALBUM, "Album name")
+        .on_edit_opt(|s: &mut State| self::form(s).map(|form| &mut form.album));
+    let typed = form.album.text.trim().to_lowercase();
+    let albums = s.albums.iter();
+    let albums = albums
+        .filter(|album| album.name.to_lowercase().contains(&typed))
+        .map(|album| {
+            let name = album.name.clone();
+            let key = format!("import-into-{}", album.id.0);
+            entry(p, key, Icon::Album, &album.name, None).on_press(move |s: &mut State| {
+                if let Some(form) = self::form(s) {
+                    form.album = TextEdit::new(&name);
+                }
+            })
+        });
+    col()
+        .key("album-choice")
+        .w_full()
+        .pl(INDENT + 8.0)
+        .pb(8.0)
+        .gap(6.0)
+        .child(input)
+        .child(
+            text(hint)
+                .role("status")
+                .font(theme::SMALL)
+                .color(p.soft)
+                .wrap(),
+        )
+        .child(
+            col()
+                .key("import-albums")
+                .w_full()
+                .max_h(CHOICES)
+                .scroll(ScrollSpec::default())
+                .children(albums),
+        )
+}

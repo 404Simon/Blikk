@@ -1,11 +1,13 @@
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
+use blikk_core::item::LibraryId;
 use rune::prefs::{Prefs, PrefsError};
 
 const THEME: &str = "theme";
 const SIDEBAR: &str = "sidebar";
 const ROW_HEIGHT: &str = "row_height";
+const IMPORT_LIBRARY: &str = "import_library";
 pub(crate) const ROW_HEIGHTS: [f32; 6] = [72.0, 104.0, 144.0, 192.0, 256.0, 360.0];
 const USUAL_ROW_HEIGHT: usize = 2;
 
@@ -36,6 +38,7 @@ pub(crate) struct Preferences {
     pub(crate) theme: Theme,
     pub(crate) has_sidebar: bool,
     row_height: usize,
+    import_library: Option<LibraryId>,
 }
 
 impl Preferences {
@@ -53,6 +56,7 @@ impl Preferences {
                 .and_then(|index| usize::try_from(index).ok())
                 .filter(|index| *index < ROW_HEIGHTS.len())
                 .unwrap_or(USUAL_ROW_HEIGHT),
+            import_library: store.get(IMPORT_LIBRARY).map(LibraryId),
             changes,
         };
         thread::spawn(move || {
@@ -76,6 +80,17 @@ impl Preferences {
         self.has_sidebar = !self.has_sidebar;
         let has_sidebar = self.has_sidebar;
         self.save(move |store| store.set(SIDEBAR, &has_sidebar));
+    }
+
+    pub(crate) const fn import_library(&self) -> Option<LibraryId> {
+        self.import_library
+    }
+
+    pub(crate) fn set_import_library(&mut self, library: LibraryId) {
+        if self.import_library != Some(library) {
+            self.import_library = Some(library);
+            self.save(move |store| store.set(IMPORT_LIBRARY, &library.0));
+        }
     }
 
     pub(crate) fn row_height(&self) -> f32 {

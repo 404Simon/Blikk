@@ -8,6 +8,7 @@ use blikk_core::paths::Paths;
 use rune::{GpuBudget, Image, ImageCache, ImageLimits, SurfaceFit, Waker};
 
 const THUMBNAILS: usize = 3000;
+const PREVIEWS: usize = 500;
 const PHOTOS: usize = 5;
 const LARGE: f32 = 512.0;
 const SMALL: f32 = 256.0;
@@ -27,6 +28,7 @@ pub(crate) struct Pictures {
     cache: ImageCache,
     paths: Paths,
     thumbnails: RefCell<Recent<(ItemId, u32, u32)>>,
+    previews: RefCell<Recent<(PathBuf, u32)>>,
     photos: RefCell<Recent<(PathBuf, [u32; 2])>>,
     whole: RefCell<Recent<PathBuf>>,
     arriving: RefCell<Vec<Image>>,
@@ -40,6 +42,7 @@ impl Pictures {
             cache: ImageCache::new(waker).with_default_limits(limits),
             paths,
             thumbnails: RefCell::new(Recent::new(THUMBNAILS)),
+            previews: RefCell::new(Recent::new(PREVIEWS)),
             photos: RefCell::new(Recent::new(PHOTOS)),
             whole: RefCell::new(Recent::new(1)),
             arriving: RefCell::default(),
@@ -52,11 +55,7 @@ impl Pictures {
             Thumbnail::Failed => return Picture::Failed,
             Thumbnail::Ready { version } => version,
         };
-        let edge = if height * USUAL_ASPECT <= SMALL {
-            SMALL
-        } else {
-            LARGE
-        };
+        let edge = edge(height);
         let key = (item.id, version, edge.to_bits());
         let image = self.thumbnails.borrow_mut().get_or_load(key, || {
             let path = self.paths.thumbnail(item.id, version);
@@ -64,6 +63,15 @@ impl Pictures {
                 .file_resized(path, [edge, edge], 1.0, SurfaceFit::Fit)
         });
         Picture::Shown(image)
+    }
+
+    pub(crate) fn preview(&self, path: &Path, height: f32) -> Picture {
+        let edge = edge(height);
+        let key = (path.to_owned(), edge.to_bits());
+        Picture::Shown(self.previews.borrow_mut().get_or_load(key, || {
+            self.cache
+                .file_resized(path, [edge, edge], 1.0, SurfaceFit::Fit)
+        }))
     }
 
     pub(crate) fn fitted(&self, path: &Path, pixels: [f32; 2]) -> Option<Image> {
@@ -108,6 +116,14 @@ impl Pictures {
         let waiting = arriving.len();
         arriving.retain(is_loading);
         arriving.len() != waiting
+    }
+}
+
+fn edge(height: f32) -> f32 {
+    if height * USUAL_ASPECT <= SMALL {
+        SMALL
+    } else {
+        LARGE
     }
 }
 

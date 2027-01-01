@@ -87,8 +87,8 @@ pub(super) fn snapshot(items: Vec<Item>) -> Snapshot {
     Snapshot {
         libraries: vec![library(1, Presence::Online)],
         albums: vec![album(1, &[2, 3]), album(2, &[])],
-        new_drives: Vec::new(),
         items,
+        ..Snapshot::default()
     }
 }
 
@@ -147,6 +147,16 @@ impl Bench {
         let envelope = self.requests.recv_timeout(TIMEOUT).unwrap();
         self.answered = envelope.id;
         envelope.request
+    }
+
+    pub(super) fn waiting_requests(&mut self) -> Vec<Request> {
+        thread::sleep(Duration::from_millis(50));
+        let envelopes: Vec<_> = self.requests.try_iter().collect();
+        if let Some(last) = envelopes.last() {
+            self.answered = last.id;
+        }
+        let requests = envelopes.into_iter();
+        requests.map(|envelope| envelope.request).collect()
     }
 
     pub(super) fn answer(&mut self, answer: Result<Response, String>) {
@@ -211,6 +221,11 @@ impl Bench {
 
     pub(super) fn click(&mut self, key: &str) {
         self.rt.click(key);
+        self.settle();
+    }
+
+    pub(super) fn reveal(&mut self, key: &'static str) {
+        self.rt.update(|_, tx| tx.focus_and_reveal(key, false));
         self.settle();
     }
 

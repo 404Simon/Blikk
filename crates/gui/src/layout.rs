@@ -1,17 +1,15 @@
 use std::ops::Range;
 
-use blikk_core::item::Item;
 use jiff::civil::Date;
 
 use crate::days::day_of;
+use crate::grid::Tiled;
 use crate::numbers::float;
 
 pub(crate) const GAP: f32 = 3.0;
 pub(crate) const HEADER: f32 = 38.0;
 const DAY_GAP: f32 = 16.0;
 const MIN_DAY: f32 = 124.0;
-const NARROWEST: f32 = 0.5;
-const WIDEST: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Tile {
@@ -55,18 +53,8 @@ pub(crate) struct Layout {
     pub(crate) height: f64,
 }
 
-pub(crate) fn aspect_of(item: &Item) -> f32 {
-    item.size
-        .filter(|size| size.width > 0 && size.height > 0)
-        .map_or(1.0, |size| {
-            let [width, height] = [size.width, size.height]
-                .map(|side| f32::from(u16::try_from(side).unwrap_or(u16::MAX)));
-            (width / height).clamp(NARROWEST, WIDEST)
-        })
-}
-
 impl Layout {
-    pub(crate) fn new(items: &[Item], width: f32, row_height: f32) -> Self {
+    pub(crate) fn new(items: &[impl Tiled], width: f32, row_height: f32) -> Self {
         let mut builder = Builder {
             width,
             row_height,
@@ -74,10 +62,10 @@ impl Layout {
             shared: None,
         };
         let mut start = 0;
-        for day in items.chunk_by(|one, other| day_of(one.taken) == day_of(other.taken)) {
+        for day in items.chunk_by(|one, other| day_of(one.taken()) == day_of(other.taken())) {
             if let Some(first) = day.first() {
-                let aspects: Vec<_> = day.iter().map(aspect_of).collect();
-                builder.add_day(day_of(first.taken), start, &aspects);
+                let aspects: Vec<_> = day.iter().map(Tiled::aspect).collect();
+                builder.add_day(day_of(first.taken()), start, &aspects);
             }
             start += day.len();
         }
@@ -318,7 +306,7 @@ impl Builder {
 
 #[cfg(test)]
 mod tests {
-    use blikk_core::item::{ItemId, Kind, LibraryId, LocalTime, Size, Thumbnail};
+    use blikk_core::item::{Item, ItemId, Kind, LibraryId, LocalTime, Size, Thumbnail};
     use jiff::civil::date;
     use proptest::prelude::*;
 

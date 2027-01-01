@@ -57,16 +57,23 @@ impl Drives {
         Ok(Self { connection })
     }
 
+    pub(crate) fn folder_of(&self, volume: &str) -> Result<Option<PathBuf>, Error> {
+        Ok(self.find(volume)?.mounted_at)
+    }
+
     pub(crate) fn open(&self, volume: &str) -> Result<PathBuf, Error> {
-        let filesystem = self
-            .survey()?
-            .into_iter()
-            .find(|filesystem| filesystem.volume == volume)
-            .ok_or(Error::Gone)?;
+        let filesystem = self.find(volume)?;
         match filesystem.mounted_at {
             Some(folder) => Ok(folder),
             None => Ok(self.mount(&filesystem.object, true)?),
         }
+    }
+
+    fn find(&self, volume: &str) -> Result<Filesystem, Error> {
+        self.survey()?
+            .into_iter()
+            .find(|filesystem| filesystem.volume == volume)
+            .ok_or(Error::Gone)
     }
 
     fn survey(&self) -> zbus::Result<Vec<Filesystem>> {

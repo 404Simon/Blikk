@@ -13,6 +13,7 @@ use crate::hub::{Error, Hub};
 const THUMBNAILS: &str = "thumbnails";
 pub(crate) const DISPLAY: &str = "display";
 pub(crate) const MOTION: &str = "motion";
+pub(crate) const IMPORT: &str = "import";
 const KEPT: Duration = Duration::from_hours(30 * 24);
 
 pub(crate) fn tidy(hub: &Arc<Hub>) {
@@ -35,11 +36,13 @@ fn remove_leftovers(hub: &Hub, started: SystemTime) -> Result<(), Error> {
     let long_ago = started.checked_sub(KEPT).unwrap_or(started);
     let thumbnails = entries(&cache.join(THUMBNAILS))?;
     let opened = [DISPLAY, MOTION].map(|folder| cache.join(folder));
-    for folder in thumbnails.iter().chain(&opened) {
+    let previews = [cache.join(IMPORT)];
+    for folder in thumbnails.iter().chain(&opened).chain(&previews) {
+        let is_preview = previews.contains(folder);
         for file in entries(folder)? {
             let modified = fs::metadata(&file)?.modified()?;
-            let is_unused = opened.contains(folder) && modified < long_ago;
-            let is_leftover = modified < started && !is_current(&file, &versions);
+            let is_unused = (is_preview || opened.contains(folder)) && modified < long_ago;
+            let is_leftover = !is_preview && modified < started && !is_current(&file, &versions);
             if is_unused || is_leftover {
                 fs::remove_file(&file)?;
             }

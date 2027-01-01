@@ -3,7 +3,9 @@ use rune::{Cx, El, Transition, Tx, el, row, text};
 use crate::preferences::Theme;
 use crate::state::{Route, State};
 use crate::theme::{self, Palette};
-use crate::{albums, dialogs, drives, photos, scrubber, settings, sidebar, viewer, welcome};
+use crate::{
+    albums, dialogs, drives, import_page, photos, scrubber, settings, sidebar, viewer, welcome,
+};
 
 pub(crate) const MARGIN: f32 = 16.0;
 
@@ -49,6 +51,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let page = match s.route {
         Route::Photos | Route::Library(_) | Route::Album(_) => photos::view(&scene),
         Route::Albums => albums::view(&scene),
+        Route::Import => import_page::view(&scene),
         Route::Settings => settings::view(&scene),
     };
     let content = el()

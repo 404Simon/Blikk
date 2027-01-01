@@ -1,0 +1,441 @@
+use blikk_core::import::{Import, Shot, ShotId, ShotKind, ShotState, Source, Stage};
+use blikk_core::item::LocalTime;
+use blikk_core::protocol::Request;
+use rune::{Color, El, Transition, Tx, col, el, row, text};
+
+use crate::days::moment_label;
+use crate::dialogs::Dialog;
+use crate::grid::{self, Tiled};
+use crate::icons::Icon;
+use crate::import_dialog;
+use crate::layout::Tile;
+use crate::numbers::{counted, grouped, share};
+use crate::photos::sizes;
+use crate::selection::Selection;
+use crate::shell::{MARGIN, Scene, photos_width};
+use crate::state::{Route, State, sentence};
+use crate::theme::{self, CONTROL, Palette, RADIUS, TILE_RADIUS};
+use crate::viewer::bytes_label;
+use crate::widgets::{Look, button, icon_button, pressable, progress};
+
+const TITLE: f32 = 60.0;
+const TOOLS: f32 = 44.0;
+const NOTICE: f32 = 52.0;
+const NOTICE_GAP: f32 = 12.0;
+
+impl Tiled for Shot {
+    type Id = ShotId;
+
+    fn id(&self) -> ShotId {
+        self.id
+    }
+
+    fn number(id: ShotId) -> i64 {
+        id.0.into()
+    }
+
+    fn taken(&self) -> LocalTime {
+        self.taken
+    }
+
+    fn aspect(&self) -> f32 {
+        1.0
+    }
+
+    fn shown(s: &State) -> &[Self] {
+        &s.importing.shown
+    }
+
+    fn selection(s: &State) -> &Selection<ShotId> {
+        &s.importing.selection
+    }
+
+    fn select(s: &mut State, act: impl FnOnce(&mut Selection<ShotId>, &[Self])) {
+        act(&mut s.importing.selection, &s.importing.shown);
+        let shown = s.importing.shown.iter();
+        let fixed = shown.filter(|shot| !shot.state.can_be_copied());
+        s.importing.selection.drop_all(fixed.map(|shot| shot.id));
+    }
+
+    fn draw(&self, s: &State, p: &Palette, tile: Tile, height: f32) -> El {
+        let id = self.id;
+        let is_selected = s.importing.selection.contains(id);
+        let can_be_copied = self.state.can_be_copied();
+        let (note, badge) = match &self.state {
+            ShotState::New => (None, None),
+            ShotState::Known => (Some("already imported"), Some(Icon::Check)),
+            ShotState::Waiting => (Some("waiting"), Some(Icon::Clock)),
+            ShotState::Copied => (Some("copied"), Some(Icon::Check)),
+            ShotState::Failed(reason) => (Some(reason.as_str()), Some(Icon::Warning)),
+        };
+        let what = match self.kind {
+            ShotKind::Photo => "Photo",
+            ShotKind::Live => "Photo with clip",
+            ShotKind::Video => "Video",
+        };
+        let label = [Some(what), Some(&moment_label(self.taken)), note]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let face = grid::face(p, s.preview(id, height * s.scale), is_selected);
+        let face = if matches!(self.state, ShotState::New | ShotState::Failed(_)) {
+            face
+        } else {
+            face.opacity(0.45)
+        };
+        let kind = match self.kind {
+            ShotKind::Photo => None,
+            ShotKind::Live => Some(Icon::Live),
+            ShotKind::Video => Some(Icon::Play),
+        };
+        let element = pressable(el().key(format!("shot-{}", id.0)), "checkbox", label)
+            .checked(is_selected)
+            .absolute(tile.left, 0.0)
+            .size(tile.width, height)
+            .radius(TILE_RADIUS)
+            .hover_group()
+            .child(face)
+            .children(kind.map(|icon| grid::badge(icon, None)))
+            .children(badge.map(|icon| {
+                el().pin(Some(6.0), None, None, Some(6.0))
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(11.0)
+                    .fill(if icon == Icon::Warning {
+                        p.danger
+                    } else {
+                        p.accent
+                    })
+                    .inert()
+                    .child(icon.draw(12.0).color(p.on_accent))
+            }));
+        let element = match &self.state {
+            ShotState::Failed(reason) => element.help(sentence(reason)),
+            ShotState::New | ShotState::Known | ShotState::Waiting | ShotState::Copied => element,
+        };
+        if can_be_copied {
+            element
+                .child(grid::mark(s, p, self))
+                .on_press(move |s: &mut State, tx: &mut Tx| grid::press::<Self>(s, id, tx))
+        } else {
+            element.disabled(true)
+        }
+    }
+}
+
+enum Notice<'a> {
+    Copying(&'a Import),
+    LeftOver(u64),
+    Done(&'a Import),
+}
+
+fn notice(s: &State) -> Option<Notice<'_>> {
+    let import = s.importing.import.as_ref()?;
+    if import.copying.is_some() {
+        Some(Notice::Copying(import))
+    } else if import.left_over > 0 {
+        Some(Notice::LeftOver(import.left_over))
+    } else if import.copied + import.failed > 0 {
+        Some(Notice::Done(import))
+    } else {
+        None
+    }
+}
+
+fn is_ready(s: &State) -> bool {
+    s.importing.opening.is_none()
+        && s.importing
+            .import
+            .as_ref()
+            .is_some_and(|import| import.stage == Stage::Ready)
+}
+
+pub(crate) fn heading_height(s: &State) -> f32 {
+    let tools = if is_ready(s) { TOOLS } else { 0.0 };
+    let notice = notice(s).map_or(0.0, |_| NOTICE + NOTICE_GAP);
+    TITLE + tools + notice
+}
+
+pub(crate) fn view(scene: &Scene) -> El {
+    let Scene {
+        state: s,
+        palette: p,
+        width,
+        height,
+    } = scene;
+    let Some(source) = s.importing.source() else {
+        return el();
+    };
+    let heading = heading(s, p, source);
+    let over = if is_ready(s) {
+        s.importing.shown.is_empty().then(|| nothing_new(p, source))
+    } else {
+        Some(before_ready(s, p, source))
+    };
+    grid::view::<Shot>(scene, heading)
+        .children(over.map(|content| {
+            col()
+                .absolute(0.0, heading_height(s))
+                .size(*width, (height - heading_height(s)).max(0.0))
+                .center()
+                .gap(6.0)
+                .child(content)
+        }))
+        .children((!s.importing.selection.is_empty()).then(|| selection_bar(s, p)))
+}
+
+fn message(p: &Palette, icon: Icon, title: &str, note: &str) -> El {
+    col()
+        .items_center()
+        .gap(6.0)
+        .px(32.0)
+        .role("status")
+        .child(icon.draw(40.0).color(p.soft).mb(10.0))
+        .child(text(title).font(theme::HEADING).color(p.ink).wrap())
+        .child(text(note).font(theme::BODY).color(p.soft).wrap())
+}
+
+fn nothing_new(p: &Palette, source: &Source) -> El {
+    message(
+        p,
+        Icon::Check,
+        "Nothing new to import",
+        &format!(
+            "Every photo and video on {} is already imported.",
+            source.name
+        ),
+    )
+}
+
+fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
+    let name = &source.name;
+    let stage = s
+        .importing
+        .import
+        .as_ref()
+        .filter(|_| s.importing.opening.is_none())
+        .map_or(&Stage::Connecting, |import| &import.stage);
+    match stage {
+        Stage::Connecting | Stage::Ready | Stage::Closed => message(
+            p,
+            Icon::Import,
+            &format!("Connecting to {name}"),
+            "This takes a moment.",
+        ),
+        Stage::Listing { found } => message(
+            p,
+            Icon::Import,
+            &format!("Looking for photos on {name}"),
+            &if *found > 0 {
+                format!("{} found so far", grouped(found))
+            } else {
+                "This takes a moment.".to_owned()
+            },
+        ),
+        Stage::Comparing { done, total } => message(
+            p,
+            Icon::Import,
+            "Looking for what you already have",
+            &format!("{} of {} compared", grouped(done), grouped(total)),
+        ),
+        Stage::Failed(reason) => {
+            let again = source.clone();
+            message(p, Icon::Warning, "The import stopped", &sentence(reason)).child(
+                button(p, "try-again", "Try again", Look::Primary)
+                    .mt(12.0)
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.import_from(again.clone(), tx)),
+            )
+        }
+    }
+}
+
+fn heading(s: &State, p: &Palette, source: &Source) -> El {
+    let new = s.importing.count(|state| *state == ShotState::New);
+    let title = row()
+        .w_full()
+        .h(TITLE)
+        .items_center()
+        .gap(4.0)
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .items_baseline()
+                .gap(12.0)
+                .child(
+                    text(format!("Import from {}", source.name))
+                        .role("heading")
+                        .font(theme::TITLE)
+                        .color(p.ink)
+                        .truncate(),
+                )
+                .children(is_ready(s).then(|| {
+                    text(format!("{} new", grouped(&new)))
+                        .font(theme::tabular(theme::BODY))
+                        .color(p.soft)
+                })),
+        )
+        .children(sizes(s, p));
+    col()
+        .w(photos_width(s))
+        .h(heading_height(s))
+        .child(title)
+        .children(notice(s).map(|notice| notice_view(s, p, &notice)))
+        .children(is_ready(s).then(|| tools(s, p, source, new)))
+}
+
+fn tools(s: &State, p: &Palette, source: &Source, new: usize) -> El {
+    let known = s.importing.count(|state| *state == ShotState::Known);
+    let has_known = s.importing.has_known;
+    let all = (new > 0).then(|| {
+        let label = format!("Import all {} new", grouped(&new));
+        button(p, "import-all", &label, Look::Primary).on_press(|s: &mut State, tx: &mut Tx| {
+            s.select_new_shots();
+            import_dialog::open(s, tx);
+        })
+    });
+    let toggle = (known > 0).then(|| {
+        let label = if has_known {
+            "Hide already imported".to_owned()
+        } else {
+            format!("Show {} already imported", grouped(&known))
+        };
+        button(p, "toggle-known", &label, Look::Quiet)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.show_known_shots(!has_known, tx))
+    });
+    let target = s.importing.import.as_ref().and_then(|import| {
+        let library = s.library(import.library)?;
+        let has_choice = s.import_targets(&source.device).len() > 1 && import.copying.is_none();
+        let label = format!("Into “{}”", library.name);
+        Some(if has_choice {
+            button(p, "choose-library", &label, Look::Quiet)
+                .on_press(|s: &mut State| s.dialog = Some(Dialog::ChooseLibrary))
+        } else {
+            text(label).font(theme::BODY).color(p.soft).truncate()
+        })
+    });
+    row()
+        .key("import-tools")
+        .w_full()
+        .h(TOOLS)
+        .pb(TOOLS - CONTROL)
+        .gap(8.0)
+        .items_center()
+        .children(all)
+        .children(toggle)
+        .children(target)
+}
+
+fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
+    let (words, bar, actions) = match notice {
+        Notice::Copying(import) => {
+            let copying = import.copying.unwrap_or_default();
+            let words = format!(
+                "Copying {} of {}, {} of {}",
+                grouped(&copying.done),
+                grouped(&copying.total),
+                bytes_label(copying.done_bytes),
+                bytes_label(copying.total_bytes),
+            );
+            let bar = progress(p, "Copying", share(copying.done_bytes, copying.total_bytes));
+            let stop = button(p, "stop-copying", "Stop", Look::Quiet)
+                .on_press(|s: &mut State| s.ask(Request::StopCopying, |_, _, _| {}));
+            (words, Some(bar), vec![stop])
+        }
+        Notice::LeftOver(left) => {
+            let words = format!("The last import stopped with {} left", counted(left));
+            let forget = button(p, "forget-left-over", "Discard", Look::Quiet)
+                .on_press(|s: &mut State| s.ask(Request::StopCopying, |_, _, _| {}));
+            let resume = button(p, "continue-copying", "Continue", Look::Primary)
+                .on_press(|s: &mut State| s.ask(Request::ContinueCopying, |_, _, _| {}));
+            (words, None, vec![forget, resume])
+        }
+        Notice::Done(import) => {
+            let library = import.library;
+            let name = s.library(library).map_or("", |library| &library.name);
+            let copied = format!("{} copied to “{name}”", counted(&import.copied));
+            let words = if import.failed > 0 {
+                format!("{copied}, {} could not be copied", grouped(&import.failed))
+            } else {
+                copied
+            };
+            let show = button(p, "show-copied", "Show them", Look::Quiet)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(Route::Library(library), tx));
+            (words, None, vec![show])
+        }
+    };
+    row()
+        .key("import-notice")
+        .role("status")
+        .w_full()
+        .h(NOTICE)
+        .mb(NOTICE_GAP)
+        .pl(14.0)
+        .pr(10.0)
+        .gap(8.0)
+        .items_center()
+        .radius(RADIUS)
+        .fill(p.raised)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .pr(8.0)
+                .child(
+                    text(words)
+                        .font(theme::tabular(theme::BODY_STRONG))
+                        .color(p.ink)
+                        .truncate(),
+                )
+                .children(bar),
+        )
+        .children(actions)
+}
+
+fn selection_bar(s: &State, p: &Palette) -> El {
+    let chosen = s.importing.shown.iter();
+    let bytes = chosen
+        .filter(|shot| s.importing.selection.contains(shot.id))
+        .map(|shot| shot.bytes)
+        .sum();
+    row()
+        .key("selection-bar")
+        .pin(Some(0.0), None, Some(0.0), Some(MARGIN))
+        .justify_center()
+        .transition(Transition::offset(0.0, 16.0).combined(Transition::opacity()))
+        .child(
+            row()
+                .role("toolbar")
+                .label("Selected photos")
+                .h(CONTROL + 12.0)
+                .px(6.0)
+                .gap(8.0)
+                .items_center()
+                .radius(CONTROL / 2.0 + 6.0)
+                .fill(p.popup)
+                .border(1.0, p.line)
+                .shadow(8.0, 32.0, Color::BLACK.alpha(0.25))
+                .child(
+                    icon_button(p.ink, "clear-selection", Icon::Close, "Clear selection")
+                        .help_keys(["Esc"])
+                        .on_press(|s: &mut State| s.importing.selection.clear()),
+                )
+                .child(
+                    text(format!(
+                        "{} selected, {}",
+                        grouped(&s.importing.selection.len()),
+                        bytes_label(bytes)
+                    ))
+                    .role("status")
+                    .font(theme::tabular(theme::BODY_STRONG))
+                    .color(p.ink)
+                    .pr(12.0),
+                )
+                .child(
+                    button(p, "import-selected", "Import", Look::Primary)
+                        .on_press(|s: &mut State, tx: &mut Tx| import_dialog::open(s, tx)),
+                ),
+        )
+}

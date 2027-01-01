@@ -2,12 +2,8 @@ use std::io;
 use std::path::Path;
 
 use blikk_core::paths::Paths;
-use landlock::{
-    ABI, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetError, RulesetStatus,
-    path_beneath_rules,
-};
-
-const ABI: ABI = ABI::V3;
+use blikk_import::confine;
+use landlock::RulesetStatus;
 
 pub(crate) fn to_own_folders(paths: &Paths) -> io::Result<()> {
     let own = [
@@ -16,20 +12,11 @@ pub(crate) fn to_own_folders(paths: &Paths) -> io::Result<()> {
         &paths.runtime,
         Path::new("/dev"),
     ];
-    let status = restrict(&own).map_err(io::Error::other)?;
-    if status == RulesetStatus::NotEnforced {
+    let status = confine::to_folders(&own).map_err(io::Error::other)?;
+    if status != RulesetStatus::FullyEnforced {
         tracing::warn!("this kernel cannot keep the service from writing to libraries");
     }
     Ok(())
-}
-
-fn restrict(writable: &[&Path]) -> Result<RulesetStatus, RulesetError> {
-    let status = Ruleset::default()
-        .handle_access(AccessFs::from_write(ABI))?
-        .create()?
-        .add_rules(path_beneath_rules(writable, AccessFs::from_write(ABI)))?
-        .restrict_self()?;
-    Ok(status.ruleset)
 }
 
 #[cfg(test)]

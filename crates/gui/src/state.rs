@@ -13,15 +13,17 @@ use blikk_core::timeline::Timeline;
 use rune::{FileDialogOptions, Tx, Waker};
 
 use crate::dialogs::Dialog;
+use crate::grid::Tiled;
+use crate::importing::Importing;
 use crate::layout::{Layout, Row, RowStep};
 use crate::link::Link;
-use crate::photos;
 use crate::pictures::Pictures;
 use crate::preferences::Preferences;
 use crate::scroll::Scroll;
 use crate::selection::Selection;
 use crate::shell::{self, MARGIN};
 use crate::viewer::{Sound, Viewer};
+use crate::{import_page, photos};
 
 const TOAST_SECONDS: f64 = 5.0;
 
@@ -31,6 +33,7 @@ pub(crate) enum Route {
     Library(LibraryId),
     Albums,
     Album(AlbumId),
+    Import,
     Settings,
 }
 
@@ -46,7 +49,7 @@ pub(crate) struct Toast {
 }
 
 struct Held {
-    item: ItemId,
+    item: Option<ItemId>,
     taken: LocalTime,
     below: f64,
 }
@@ -72,7 +75,8 @@ pub(crate) struct State {
     pub(crate) sound: Sound,
     heading: f32,
     pub(crate) window: (f32, f32),
-    pub(crate) selection: Selection,
+    pub(crate) selection: Selection<ItemId>,
+    pub(crate) importing: Importing,
     pub(crate) viewer: Option<Viewer>,
     pub(crate) dialog: Option<Dialog>,
     pub(crate) toast: Option<Toast>,
@@ -107,6 +111,7 @@ impl State {
             heading: 0.0,
             window,
             selection: Selection::default(),
+            importing: Importing::default(),
             viewer: None,
             dialog: None,
             toast: None,
@@ -125,6 +130,10 @@ impl State {
                 self.libraries = snapshot.libraries;
                 self.albums = snapshot.albums;
                 self.set_new_drives(snapshot.new_drives);
+                self.importing.sources = snapshot.sources;
+                self.importing.opening = None;
+                self.set_import(snapshot.import, tx);
+                self.set_shots(snapshot.shots, tx);
                 self.is_loaded = true;
                 tx.instant();
             }
@@ -146,6 +155,13 @@ impl State {
                 self.set_new_drives(drives);
                 return;
             }
+            Event::Sources(sources) => {
+                self.importing.sources = sources;
+                return;
+            }
+            Event::Import(import) => return self.set_import(import, tx),
+            Event::Shots(shots) => return self.set_shots(shots, tx),
+            Event::ShotStates(states) => return self.set_shot_states(states),
             Event::Albums(albums) => {
                 self.albums = albums;
                 if !matches!(self.route, Route::Album(_) | Route::Albums) {
@@ -167,7 +183,7 @@ impl State {
 
     fn is_route_known(&self) -> bool {
         match self.route {
-            Route::Photos | Route::Albums | Route::Settings => true,
+            Route::Photos | Route::Albums | Route::Import | Route::Settings => true,
             Route::Library(library) => self.library(library).is_some(),
             Route::Album(album) => self.album(album).is_some(),
         }
@@ -196,7 +212,11 @@ impl State {
             .filter(|library| library.presence == Presence::Offline)
             .filter(|library| match self.route {
                 Route::Library(shown) => shown == library.id,
-                Route::Photos | Route::Album(_) | Route::Albums | Route::Settings => true,
+                Route::Photos
+                | Route::Album(_)
+                | Route::Albums
+                | Route::Import
+                | Route::Settings => true,
             })
             .map(|library| {
                 let hidden = self.timeline.items().iter().filter(|item| {
@@ -230,7 +250,11 @@ impl State {
                 .filter(|item| online.contains(&item.library))
                 .filter(|item| match self.route {
                     Route::Library(library) => item.library == library,
-                    Route::Photos | Route::Album(_) | Route::Albums | Route::Settings => members
+                    Route::Photos
+                    | Route::Album(_)
+                    | Route::Albums
+                    | Route::Import
+                    | Route::Settings => members
                         .as_ref()
                         .is_none_or(|members| members.contains(&item.id)),
                 })
@@ -266,17 +290,26 @@ impl State {
 
     fn arrange(&mut self, held: Option<Held>, tx: &mut Tx) {
         let width = shell::photos_width(self);
-        let layout = Layout::new(&self.shown, width, self.preferences.row_height());
-        self.layout = Rc::new(layout);
-        self.heading = photos::heading_height(self);
+        let row_height = self.preferences.row_height();
+        (self.layout, self.heading) = if self.route == Route::Import {
+            let layout = Layout::new(&self.importing.shown, width, row_height);
+            (Rc::new(layout), import_page::heading_height(self))
+        } else {
+            let layout = Layout::new(&self.shown, width, row_height);
+            (Rc::new(layout), photos::heading_height(self))
+        };
         let content = f64::from(self.heading + MARGIN) + self.layout.height;
         self.scroll
             .arrange(&self.layout, content - f64::from(self.window.1));
         if let Some(held) = held {
-            let index = self.position(held.item).unwrap_or_else(|| {
-                self.shown
-                    .partition_point(|item| item.taken > held.taken)
-                    .min(self.shown.len().saturating_sub(1))
+            let position = held.item.and_then(|item| self.position(item));
+            let index = position.unwrap_or_else(|| {
+                let (after, count) = if self.route == Route::Import {
+                    after(&self.importing.shown, held.taken)
+                } else {
+                    after(&self.shown, held.taken)
+                };
+                after.min(count.saturating_sub(1))
             });
             if let Some(row) = self.row_of(index) {
                 let top = f64::from(self.heading) + row.top + held.below;
@@ -284,6 +317,20 @@ impl State {
             }
         }
         tx.instant();
+    }
+
+    pub(crate) fn follow_heading(&mut self, tx: &mut Tx) {
+        if self.route == Route::Import
+            && (self.heading - import_page::heading_height(self)).abs() > f32::EPSILON
+        {
+            self.arrange(self.held_item(), tx);
+        }
+    }
+
+    pub(crate) fn follow_shots(&mut self, tx: &mut Tx) {
+        if self.route == Route::Import {
+            self.arrange(self.held_item(), tx);
+        }
     }
 
     fn row_of(&self, index: usize) -> Option<&Row> {
@@ -310,10 +357,15 @@ impl State {
             return None;
         }
         let index = self.layout.first_item_at(into)?;
-        let item = self.shown.get(index)?;
+        let (item, taken) = if self.route == Route::Import {
+            (None, self.importing.shown.get(index)?.taken)
+        } else {
+            let item = self.shown.get(index)?;
+            (Some(item.id), item.taken)
+        };
         Some(Held {
-            item: item.id,
-            taken: item.taken,
+            item,
+            taken,
             below: into - self.row_of(index)?.top,
         })
     }
@@ -352,6 +404,10 @@ impl State {
         if self.route == route {
             tx.scroll_to(crate::scroll::TIMELINE, 0.0, 0.0);
             return;
+        }
+        if self.route == Route::Import {
+            self.importing.selection.clear();
+            self.ask(Request::LeaveImport, |_, _, _| {});
         }
         self.route = route;
         self.selection.clear();
@@ -439,6 +495,11 @@ impl State {
             .is_some_and(|viewer| viewer.poll(clock, tx));
         is_over || has_photo || viewer_changed
     }
+}
+
+fn after(shown: &[impl Tiled], taken: LocalTime) -> (usize, usize) {
+    let after = shown.partition_point(|item| item.taken() > taken);
+    (after, shown.len())
 }
 
 pub(crate) fn sentence(text: &str) -> String {

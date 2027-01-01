@@ -1,0 +1,785 @@
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{BufReader, BufWriter};
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+use std::{fs, io, thread};
+
+use blikk_core::fingerprint::Fingerprint;
+use blikk_core::import::{AlbumChoice, Copying, Device, Import, ShotId, ShotState, Source, Stage};
+use blikk_core::item::{LibraryId, LocalTime};
+use blikk_core::protocol::{Copy, Event};
+use blikk_import::process::{self, Address, Failure, Opening, Remote};
+use blikk_import::shelf::Placing;
+use blikk_import::source::SourceFile;
+use blikk_library::imports::{self, Queued};
+use blikk_library::scan::scan;
+use blikk_library::scope::Scopes;
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use data_encoding::HEXLOWER;
+use jiff::Timestamp;
+use sha2::{Digest, Sha256};
+
+use crate::cache;
+use crate::drives;
+use crate::hub::{Error, Hub, State, named};
+use crate::launcher::helper;
+use crate::shots::{Shots, original};
+use crate::worker::{Outcome, Task};
+
+const GRACE: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(5);
+const MEGABYTE: u64 = 1_000_000;
+
+type Importer = Remote<BufReader<ChildStdout>, BufWriter<ChildStdin>>;
+
+pub(crate) struct Session {
+    import: imports::Import,
+    source: Source,
+    root: PathBuf,
+    wakes: Sender<()>,
+    stops: AtomicU64,
+    is_watched: AtomicBool,
+    listed: OnceLock<Listed>,
+    importer: Mutex<Option<Child>>,
+}
+
+struct Listed {
+    root: PathBuf,
+    shots: Shots,
+}
+
+enum Step {
+    Copy { queued: Queued, stops: u64 },
+    Wait,
+    Leave,
+}
+
+enum End {
+    Left,
+    Broken(String),
+}
+
+impl End {
+    fn of_listing(failure: Failure) -> Self {
+        if failure.is_cancelled {
+            Self::Left
+        } else {
+            failure.into()
+        }
+    }
+}
+
+impl From<Failure> for End {
+    fn from(failure: Failure) -> Self {
+        Self::Broken(failure.reason)
+    }
+}
+
+impl From<Error> for End {
+    fn from(error: Error) -> Self {
+        Self::Broken(error.to_string())
+    }
+}
+
+impl From<io::Error> for End {
+    fn from(error: io::Error) -> Self {
+        Self::Broken(error.to_string())
+    }
+}
+
+impl From<drives::Error> for End {
+    fn from(error: drives::Error) -> Self {
+        Self::Broken(error.to_string())
+    }
+}
+
+impl From<blikk_library::store::Error> for End {
+    fn from(error: blikk_library::store::Error) -> Self {
+        Self::Broken(error.to_string())
+    }
+}
+
+impl Session {
+    pub(crate) fn wake(&self) {
+        if self.wakes.send(()).is_err() {
+            tracing::debug!("the import from {} is over", self.source.name);
+        }
+    }
+
+    fn importer(&self) -> MutexGuard<'_, Option<Child>> {
+        self.importer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn stop(&self, grace: Duration) {
+        let Some(mut importer) = self.importer().take() else {
+            return;
+        };
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline && matches!(importer.try_wait(), Ok(None)) {
+            thread::sleep(POLL);
+        }
+        if let Err(error) = importer.kill().and_then(|()| importer.wait()) {
+            tracing::warn!("could not stop the import: {error}");
+        }
+    }
+
+    fn start(self: &Arc<Self>, hub: &Hub, address: Address) -> Result<Importer, End> {
+        let mut importer = hub.launcher.start(helper(process::COMMAND))?;
+        let missing = || End::Broken("the import has no pipe".to_owned());
+        let orders = BufWriter::new(importer.stdin.take().ok_or_else(missing)?);
+        let reports = BufReader::new(importer.stdout.take().ok_or_else(missing)?);
+        *self.importer() = Some(importer);
+        if !hub.state().is_open(self) {
+            return Err(End::Left);
+        }
+        let opening = Opening {
+            address,
+            library: self.root.clone(),
+        };
+        Ok(Remote::open(reports, orders, &opening)?)
+    }
+
+    fn run(self: &Arc<Self>, hub: &Hub, wakes: &Receiver<()>) {
+        if let Err(end) = self.serve(hub, wakes) {
+            hub.state().end_import(self, end);
+        }
+        self.stop(GRACE);
+    }
+
+    fn serve(self: &Arc<Self>, hub: &Hub, wakes: &Receiver<()>) -> Result<(), End> {
+        let folder = self.folder(hub)?;
+        let mut importer = self.start(hub, Address::Drive(folder.clone()))?;
+        self.list(hub, folder, &mut importer)?;
+        loop {
+            match hub.next_step(self)? {
+                Step::Copy { queued, stops } => self.copy(hub, &mut importer, &queued, stops)?,
+                Step::Wait => wakes.recv().map_err(io::Error::other)?,
+                Step::Leave => return Ok(()),
+            }
+        }
+    }
+
+    fn has_stopped(&self, stops: u64) -> bool {
+        self.stops.load(Ordering::Relaxed) != stops
+    }
+
+    fn disconnected(&self) -> End {
+        End::Broken(format!("{} was disconnected", self.source.name))
+    }
+
+    fn folder(&self, hub: &Hub) -> Result<PathBuf, End> {
+        let drives = hub.drives.as_ref().ok_or(drives::Error::Gone)?;
+        match &self.import.device {
+            Device::Drive { volume } => Ok(drives.open(volume)?),
+        }
+    }
+
+    fn is_still_at(&self, hub: &Hub, root: &Path) -> bool {
+        let Some(drives) = &hub.drives else {
+            return false;
+        };
+        match &self.import.device {
+            Device::Drive { volume } => {
+                matches!(drives.folder_of(volume), Ok(Some(folder)) if folder == root)
+            }
+        }
+    }
+
+    fn list(
+        self: &Arc<Self>,
+        hub: &Hub,
+        root: PathBuf,
+        importer: &mut Importer,
+    ) -> Result<(), End> {
+        hub.change_import(self, |import| import.stage = Stage::Listing { found: 0 });
+        let files = importer
+            .list(&mut |found| {
+                hub.change_import(self, |import| import.stage = Stage::Listing { found });
+                unless(!self.is_watched.load(Ordering::Relaxed))
+            })
+            .map_err(End::of_listing)?;
+        let shots = Shots::group(files);
+        self.recognise(hub, &shots, importer)?;
+        let listed = self.listed.get_or_init(|| Listed { root, shots });
+        hub.show_shots(self, &listed.shots)?;
+        Ok(())
+    }
+
+    fn recognise(
+        self: &Arc<Self>,
+        hub: &Hub,
+        shots: &Shots,
+        importer: &mut Importer,
+    ) -> Result<(), End> {
+        let library = self.import.library;
+        let (suspects, known) = {
+            let store = &hub.state().store;
+            let fingerprints = store.fingerprints(library)?;
+            let files = store.known(library, &Scopes::everything())?;
+            let before = store.imported(&self.import)?;
+            let suspects = shots.suspects(&files, &before, &fingerprints);
+            (suspects, fingerprints)
+        };
+        let total = u64::try_from(suspects.len()).unwrap_or(u64::MAX);
+        if total == 0 {
+            return Ok(());
+        }
+        let found = importer
+            .compare(suspects.clone(), &mut |done| {
+                hub.change_import(self, |import| {
+                    import.stage = Stage::Comparing { done, total };
+                });
+                unless(!self.is_watched.load(Ordering::Relaxed))
+            })
+            .map_err(End::of_listing)?;
+        let recognised: Vec<_> = suspects
+            .iter()
+            .zip(found)
+            .filter(|(file, found)| {
+                let known = known.get(&file.bytes);
+                found.is_some_and(|found| known.is_some_and(|known| known.contains(&found)))
+            })
+            .map(|(file, _)| original(file))
+            .collect();
+        Ok(hub.state().store.remember(&self.import, &recognised)?)
+    }
+
+    fn copy(
+        self: &Arc<Self>,
+        hub: &Hub,
+        importer: &mut Importer,
+        queued: &Queued,
+        stops: u64,
+    ) -> Result<(), End> {
+        let Some((listed, shot, files)) = self.listed.get().and_then(|listed| {
+            let shot = listed.shots.find(&queued.path)?;
+            Some((listed, shot, listed.shots.files(shot)?))
+        }) else {
+            return Ok(hub.state().store.dequeue(queued)?);
+        };
+        let before = hub.copied_bytes();
+        let after = before + files.iter().map(|file| file.bytes).sum::<u64>();
+        let has_stopped = || self.has_stopped(stops);
+        match self.transfer(hub, importer, queued, files, before, &has_stopped) {
+            Ok(None) => Ok(()),
+            Ok(Some(places)) => {
+                hub.record(self, queued, files, &places)?;
+                hub.state()
+                    .finish_shot(self, stops, shot, after, ShotState::Copied);
+                Ok(())
+            }
+            Err(failure) if failure.is_cancelled => Ok(()),
+            Err(failure) if failure.ends_the_import => Err(failure.into()),
+            Err(_) if !self.is_still_at(hub, &listed.root) => Err(self.disconnected()),
+            Err(failure) => {
+                tracing::warn!(
+                    "could not import {}: {}",
+                    queued.path.display(),
+                    failure.reason
+                );
+                let mut state = hub.state();
+                state.store.dequeue(queued)?;
+                state.finish_shot(self, stops, shot, after, ShotState::Failed(failure.reason));
+                Ok(())
+            }
+        }
+    }
+
+    fn transfer(
+        self: &Arc<Self>,
+        hub: &Hub,
+        importer: &mut Importer,
+        queued: &Queued,
+        files: &[SourceFile],
+        before: u64,
+        has_stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<Vec<PathBuf>>, Failure> {
+        let fetched = importer.fetch(files.to_vec(), &mut |bytes| {
+            hub.change_import(self, |import| {
+                if let Some(copying) = &mut import.copying
+                    && !has_stopped()
+                {
+                    copying.done_bytes = before + bytes;
+                }
+            });
+            unless(has_stopped())
+        })?;
+        if has_stopped() {
+            return Ok(None);
+        }
+        let folder = queued
+            .folder
+            .clone()
+            .unwrap_or_else(|| folder_of_day(taken(hub, files, &fetched)));
+        let placing = files
+            .iter()
+            .zip(fetched)
+            .map(|(file, fetched)| Placing {
+                name: file.path.file_name().unwrap_or_default().to_owned(),
+                twins: hub.twins(self.import.library, file.bytes, &fetched),
+                fetched,
+            })
+            .collect();
+        importer.place(placing, folder).map(Some)
+    }
+}
+
+const fn unless(is_over: bool) -> ControlFlow<()> {
+    if is_over {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
+}
+
+fn taken(hub: &Hub, files: &[SourceFile], fetched: &[PathBuf]) -> LocalTime {
+    let outcome = fetched
+        .first()
+        .map(|lead| hub.pool.run(Task::Inspect(lead.clone())));
+    match outcome {
+        Some(Outcome::Inspected(inspection)) => inspection.taken,
+        Some(Outcome::Written | Outcome::Failed(_)) | None => files
+            .first()
+            .and_then(|lead| lead.modified)
+            .map_or(LocalTime(0), blikk_media::local_time),
+    }
+}
+
+fn folder_of_day(taken: LocalTime) -> PathBuf {
+    Timestamp::from_second(taken.0)
+        .unwrap_or_default()
+        .strftime("%Y/%Y-%m-%d")
+        .to_string()
+        .into()
+}
+
+fn preview_name(device: &Device, file: &SourceFile) -> String {
+    let original = original(file);
+    let mut hash = Sha256::new();
+    for part in [
+        device.to_string().as_bytes(),
+        original.path.as_os_str().as_encoded_bytes(),
+        &original.bytes.to_le_bytes(),
+        &original.modified.unwrap_or_default().to_le_bytes(),
+    ] {
+        hash.update(part);
+        hash.update([0]);
+    }
+    HEXLOWER.encode(&hash.finalize())
+}
+
+fn free_space(root: &Path) -> io::Result<u64> {
+    let volume = rustix::fs::statvfs(root)?;
+    Ok(volume.f_bavail.saturating_mul(volume.f_frsize))
+}
+
+pub(crate) struct Guest(Arc<Hub>);
+
+impl Guest {
+    pub(crate) fn arrive(hub: Arc<Hub>) -> Self {
+        hub.state().guests += 1;
+        Self(hub)
+    }
+
+    pub(crate) const fn hub(&self) -> &Arc<Hub> {
+        &self.0
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        let mut state = self.0.state();
+        state.guests -= 1;
+        if state.guests == 0 {
+            state.leave_import();
+        }
+    }
+}
+
+impl Hub {
+    pub(crate) fn open_import(
+        hub: &Arc<Self>,
+        device: Device,
+        library: LibraryId,
+    ) -> Result<(), Error> {
+        let root = hub.locate(library)?;
+        let mut state = hub.state();
+        let source = state.source(&device).ok_or(drives::Error::Gone)?;
+        let import = imports::Import { library, device };
+        if let (Some(session), Some(open)) = (&state.session, &state.import) {
+            let is_used = session.is_watched.load(Ordering::Relaxed) || open.copying.is_some();
+            if session.import == import && is_used {
+                session.is_watched.store(true, Ordering::Relaxed);
+                return Ok(());
+            }
+            if open.copying.is_some() {
+                return Err(Error::Importing(open.source.name.clone()));
+            }
+        }
+        let (wakes, woken) = unbounded();
+        let session = Arc::new(Session {
+            import,
+            source: source.clone(),
+            root,
+            wakes,
+            stops: AtomicU64::new(0),
+            is_watched: AtomicBool::new(true),
+            listed: OnceLock::new(),
+            importer: Mutex::default(),
+        });
+        let replaced = state.session.replace(Arc::clone(&session));
+        if let Some(replaced) = &replaced {
+            replaced.wake();
+        }
+        state.set_import(Some(Import {
+            source,
+            library,
+            stage: Stage::Connecting,
+            copying: None,
+            copied: 0,
+            failed: 0,
+            left_over: 0,
+        }));
+        let before = state.importing.take();
+        let hub = Arc::clone(hub);
+        state.importing = Some(thread::spawn(move || {
+            if let Some(replaced) = replaced {
+                replaced.stop(Duration::ZERO);
+            }
+            if before.is_some_and(|before| before.join().is_err()) {
+                tracing::error!("the import before this one crashed");
+            }
+            session.run(&hub, &woken);
+        }));
+        Ok(())
+    }
+
+    fn change_import(&self, session: &Arc<Session>, change: impl FnOnce(&mut Import)) {
+        let mut state = self.state();
+        if state.is_open(session) {
+            state.change_import(change);
+        }
+    }
+
+    fn show_shots(&self, session: &Arc<Session>, shots: &Shots) -> Result<(), Error> {
+        let mut state = self.state();
+        let library = session.import.library;
+        let known = state.store.known(library, &Scopes::everything())?;
+        let imported = state.store.imported(&session.import)?;
+        let compared = shots.compare(&known, &imported);
+        let mut left_over = 0;
+        for queued in state.store.queue(&session.import)? {
+            if shots.find(&queued.path).is_some() {
+                left_over += 1;
+            } else {
+                state.store.dequeue(&queued)?;
+            }
+        }
+        if state.is_open(session) {
+            state.shots.clone_from(&compared);
+            state.tell(Event::Shots(compared));
+            state.change_import(|import| {
+                import.stage = Stage::Ready;
+                import.left_over = left_over;
+            });
+        }
+        Ok(())
+    }
+
+    fn next_step(&self, session: &Arc<Session>) -> Result<Step, End> {
+        let mut state = self.state();
+        if !state.is_open(session) {
+            return Ok(Step::Leave);
+        }
+        if state.source(&session.import.device).is_none() {
+            return Err(session.disconnected());
+        }
+        let is_paused = state
+            .import
+            .as_ref()
+            .is_some_and(|import| import.left_over > 0);
+        if !is_paused && let Some(queued) = state.store.next_in_queue(&session.import)? {
+            let stops = session.stops.load(Ordering::Relaxed);
+            return Ok(Step::Copy { queued, stops });
+        }
+        state.change_import(|import| import.copying = None);
+        if session.is_watched.load(Ordering::Relaxed) {
+            return Ok(Step::Wait);
+        }
+        state.end_import(session, End::Left);
+        Ok(Step::Leave)
+    }
+
+    fn copied_bytes(&self) -> u64 {
+        let state = self.state();
+        let copying = state.import.as_ref().and_then(|import| import.copying);
+        copying.unwrap_or_default().done_bytes
+    }
+
+    fn twins(&self, library: LibraryId, bytes: u64, fetched: &Path) -> Vec<PathBuf> {
+        let find = || -> Result<_, Error> {
+            let fingerprint = Fingerprint::of_file(&File::open(fetched)?)?;
+            Ok(self.state().store.twins(library, bytes, fingerprint)?)
+        };
+        find()
+            .inspect_err(|error| tracing::error!("could not look for copies: {error}"))
+            .unwrap_or_default()
+    }
+
+    fn record(
+        &self,
+        session: &Session,
+        queued: &Queued,
+        files: &[SourceFile],
+        places: &[PathBuf],
+    ) -> Result<(), End> {
+        let mut scopes = Scopes::default();
+        for place in places {
+            scopes.add(place.clone());
+        }
+        let added = scan(&session.root, &scopes)?.found;
+        let originals: Vec<_> = files.iter().map(original).collect();
+        let mut state = self.state();
+        let change = state
+            .store
+            .finish_import(&session.import, queued, &originals, &added)?;
+        state.show(change)?;
+        state.refresh_albums()?;
+        let touched = places.iter().map(|place| session.root.join(place));
+        state.touch(session.import.library, touched.collect());
+        Ok(())
+    }
+
+    pub(crate) fn preview(&self, shot: ShotId) -> Result<PathBuf, Error> {
+        let session = self.state().session.clone().ok_or(Error::NoImport)?;
+        let listed = session.listed.get().ok_or(Error::NoImport)?;
+        let lead = listed.shots.lead(shot).ok_or(Error::Gone)?;
+        let folder = self.paths.cache.join(cache::IMPORT);
+        fs::create_dir_all(&folder)?;
+        let name = preview_name(&session.import.device, lead);
+        self.produce(folder.join(format!("{name}.jpg")), |target| Task::Draw {
+            file: listed.root.join(&lead.path),
+            target,
+        })
+    }
+
+    pub(crate) fn copy(&self, copy: Copy) -> Result<(), Error> {
+        let album = match copy.album {
+            Some(AlbumChoice::New(name)) => Some(AlbumChoice::New(named(&name)?)),
+            album => album,
+        };
+        let chosen: HashSet<_> = copy.shots.into_iter().collect();
+        let mut state = self.state();
+        let session = state.session.clone().ok_or(Error::NoImport)?;
+        let listed = session.listed.get().ok_or(Error::NoImport)?;
+        let chosen = state
+            .shots
+            .iter()
+            .filter(|shot| chosen.contains(&shot.id) && shot.state.can_be_copied());
+        let mut needed = 0;
+        let mut paths = Vec::new();
+        for shot in chosen {
+            needed += shot.bytes;
+            paths.extend(listed.shots.lead(shot.id).map(|lead| lead.path.clone()));
+        }
+        let copying = state.import.as_ref().and_then(|import| import.copying);
+        let copying = copying.unwrap_or_default();
+        needed += copying.total_bytes.saturating_sub(copying.done_bytes);
+        let missing = needed.saturating_sub(free_space(&session.root)?);
+        if missing > 0 {
+            return Err(Error::Full(missing.div_ceil(MEGABYTE)));
+        }
+        let folder = copy.folder.map(PathBuf::from);
+        state
+            .store
+            .enqueue(&session.import, &paths, folder.as_deref(), album.as_ref())?;
+        state.refresh_albums()?;
+        state.start_copying(&session, listed)
+    }
+
+    pub(crate) fn continue_copying(&self) -> Result<(), Error> {
+        let mut state = self.state();
+        let session = state.session.clone().ok_or(Error::NoImport)?;
+        let listed = session.listed.get().ok_or(Error::NoImport)?;
+        state.start_copying(&session, listed)
+    }
+
+    pub(crate) fn stop_copying(&self) -> Result<(), Error> {
+        let mut state = self.state();
+        let session = state.session.clone().ok_or(Error::NoImport)?;
+        state.store.clear_queue(&session.import)?;
+        session.stops.fetch_add(1, Ordering::Relaxed);
+        let waiting: Vec<_> = state
+            .shots
+            .iter()
+            .filter(|shot| shot.state == ShotState::Waiting)
+            .map(|shot| (shot.id, ShotState::New))
+            .collect();
+        state.set_shots(waiting);
+        state.change_import(|import| {
+            import.copying = None;
+            import.left_over = 0;
+        });
+        session.wake();
+        Ok(())
+    }
+}
+
+impl State {
+    fn is_open(&self, session: &Arc<Session>) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|open| Arc::ptr_eq(open, session))
+    }
+
+    fn source(&self, device: &Device) -> Option<Source> {
+        self.sources
+            .iter()
+            .find(|source| source.device == *device)
+            .cloned()
+    }
+
+    fn set_import(&mut self, import: Option<Import>) {
+        self.import.clone_from(&import);
+        self.tell(Event::Import(import));
+        if !self.shots.is_empty() {
+            self.shots = Vec::new();
+            self.tell(Event::Shots(Vec::new()));
+        }
+    }
+
+    fn change_import(&mut self, change: impl FnOnce(&mut Import)) {
+        let Some(import) = &mut self.import else {
+            return;
+        };
+        let before = import.clone();
+        change(import);
+        if *import != before {
+            let import = import.clone();
+            self.tell(Event::Import(Some(import)));
+        }
+    }
+
+    pub(crate) fn leave_import(&mut self) {
+        if let Some(session) = &self.session {
+            session.is_watched.store(false, Ordering::Relaxed);
+            session.wake();
+        } else if self.import.is_some() {
+            self.set_import(None);
+        }
+    }
+
+    pub(crate) fn drop_import(&mut self, library: LibraryId) -> Option<Arc<Session>> {
+        let session = self
+            .session
+            .take_if(|session| session.import.library == library)?;
+        session.wake();
+        self.set_import(None);
+        Some(session)
+    }
+
+    fn end_import(&mut self, session: &Arc<Session>, end: End) {
+        if !self.is_open(session) {
+            return;
+        }
+        self.session = None;
+        let Some(mut import) = self.import.take() else {
+            return;
+        };
+        import.copying = None;
+        let is_worth_telling = match end {
+            End::Broken(reason) => {
+                tracing::warn!("the import from {} ended: {reason}", import.source.name);
+                import.stage = Stage::Failed(reason);
+                true
+            }
+            End::Left => {
+                import.stage = Stage::Closed;
+                import.copied + import.failed > 0
+            }
+        };
+        self.set_import(is_worth_telling.then_some(import));
+    }
+
+    fn set_shots(&mut self, states: Vec<(ShotId, ShotState)>) {
+        for (id, state) in &states {
+            let shot = usize::try_from(id.0)
+                .ok()
+                .and_then(|index| self.shots.get_mut(index));
+            if let Some(shot) = shot {
+                shot.state.clone_from(state);
+            }
+        }
+        if !states.is_empty() {
+            self.tell(Event::ShotStates(states));
+        }
+    }
+
+    fn start_copying(&mut self, session: &Session, listed: &Listed) -> Result<(), Error> {
+        let queue: HashSet<_> = self
+            .store
+            .queue(&session.import)?
+            .iter()
+            .filter_map(|queued| listed.shots.find(&queued.path))
+            .collect();
+        let mut added = Copying::default();
+        let mut waiting = Vec::new();
+        for shot in &self.shots {
+            if queue.contains(&shot.id) && shot.state != ShotState::Waiting {
+                added.total += 1;
+                added.total_bytes += shot.bytes;
+                waiting.push((shot.id, ShotState::Waiting));
+            }
+        }
+        self.set_shots(waiting);
+        self.change_import(|import| {
+            let copying = import.copying.get_or_insert_default();
+            copying.total += added.total;
+            copying.total_bytes += added.total_bytes;
+            import.left_over = 0;
+        });
+        session.wake();
+        Ok(())
+    }
+
+    fn finish_shot(
+        &mut self,
+        session: &Arc<Session>,
+        stops: u64,
+        shot: ShotId,
+        done_bytes: u64,
+        state: ShotState,
+    ) {
+        if !self.is_open(session) {
+            return;
+        }
+        let is_copied = state == ShotState::Copied;
+        let is_wanted = !session.has_stopped(stops);
+        let is_waiting = self
+            .shots
+            .iter()
+            .any(|known| known.id == shot && known.state == ShotState::Waiting);
+        if is_waiting != is_wanted || !(is_wanted || is_copied) {
+            return;
+        }
+        self.set_shots(vec![(shot, state)]);
+        self.change_import(|import| {
+            if is_copied {
+                import.copied += 1;
+            } else {
+                import.failed += 1;
+            }
+            if let Some(copying) = &mut import.copying
+                && is_wanted
+            {
+                copying.done += 1;
+                copying.done_bytes = done_bytes;
+            }
+        });
+    }
+}

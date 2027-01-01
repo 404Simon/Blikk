@@ -6,10 +6,11 @@ use std::thread;
 
 use blikk_core::frame;
 use blikk_core::paths::Paths;
-use blikk_core::protocol::{Envelope, Frame, Hello, VERSION};
+use blikk_core::protocol::{Envelope, Frame, Hello, Request, VERSION};
 use crossbeam_channel::{Receiver, Sender, select, unbounded};
 
 use crate::hub::Hub;
+use crate::imports::Guest;
 
 pub(crate) struct Server {
     listener: UnixListener,
@@ -56,7 +57,8 @@ impl Server {
                     let hub = Arc::clone(hub);
                     let outdated = outdated.clone();
                     thread::spawn(move || {
-                        if let Err(error) = converse(&hub, &stream, &outdated) {
+                        let guest = Arc::new(Guest::arrive(hub));
+                        if let Err(error) = converse(&guest, &stream, &outdated) {
                             tracing::debug!("lost a connection: {error}");
                         }
                     });
@@ -67,7 +69,7 @@ impl Server {
     }
 }
 
-fn converse(hub: &Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::Result<()> {
+fn converse(guest: &Arc<Guest>, stream: &UnixStream, outdated: &Sender<()>) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let Some(Hello { version }) = frame::read(&mut reader)? else {
         return Ok(());
@@ -76,7 +78,7 @@ fn converse(hub: &Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::R
         return outdated.send(()).map_err(io::Error::other);
     }
     let (replies, finished) = unbounded();
-    let events = hub.listen();
+    let events = guest.hub().listen();
     let writer = BufWriter::new(stream.try_clone()?);
     thread::spawn(move || {
         if let Err(error) = write(writer, &events, &finished) {
@@ -84,14 +86,27 @@ fn converse(hub: &Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::R
         }
     });
     while let Some(Envelope { id, request }) = frame::read(&mut reader)? {
-        let hub = Arc::clone(hub);
+        let guest = Arc::clone(guest);
         let replies = replies.clone();
-        thread::spawn(move || {
-            let answer = Hub::answer(&hub, request).map_err(|error| error.to_string());
+        let takes_long = takes_long(&request);
+        let reply = move || {
+            let answer = Hub::answer(guest.hub(), request).map_err(|error| error.to_string());
             drop(replies.send(Frame::Reply { id, answer }));
-        });
+        };
+        if takes_long {
+            thread::spawn(reply);
+        } else {
+            reply();
+        }
     }
     Ok(())
+}
+
+const fn takes_long(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Open(_) | Request::Preview(_) | Request::OpenDrive { .. }
+    )
 }
 
 fn write(

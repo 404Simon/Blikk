@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
+use blikk_core::import::{BadFolder, Device, Import, Shot, Source};
 use blikk_core::item::{
     Album, Drive, Inspection, ItemId, Library, LibraryId, Place, Presence, Progress,
 };
@@ -17,7 +20,9 @@ use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 
 use crate::cache;
 use crate::drives::{self, Drives, Filesystem};
+use crate::imports::Session;
 use crate::keeper::{self, Signal};
+use crate::launcher::Launcher;
 use crate::pool::Pool;
 use crate::volumes;
 use crate::worker::{Outcome, Task};
@@ -38,6 +43,16 @@ pub(crate) enum Error {
     Gone,
     #[error("connect the drive to open this photo")]
     Offline,
+    #[error("connect the drive of this library first")]
+    LibraryOffline,
+    #[error("wait until the import from {0} is finished")]
+    Importing(String),
+    #[error("there is no open import")]
+    NoImport,
+    #[error("the library has no space for this, {0} MB are missing")]
+    Full(u64),
+    #[error(transparent)]
+    BadFolder(#[from] BadFolder),
     #[error(transparent)]
     Drive(#[from] drives::Error),
     #[error("{0}")]
@@ -48,24 +63,36 @@ pub(crate) struct Hub {
     pub(crate) paths: Paths,
     pub(crate) pool: Pool,
     pub(crate) drives: Option<Drives>,
+    pub(crate) launcher: Launcher,
     state: Mutex<State>,
     producing: Mutex<HashSet<PathBuf>>,
     produced: Condvar,
 }
 
-struct State {
-    store: Store,
+pub(crate) struct State {
+    pub(crate) store: Store,
     timeline: Timeline,
-    libraries: Vec<Library>,
+    pub(crate) libraries: Vec<Library>,
     albums: Vec<Album>,
     removable: Vec<Drive>,
     new_drives: Vec<Drive>,
+    pub(crate) sources: Vec<Source>,
+    pub(crate) session: Option<Arc<Session>>,
+    pub(crate) import: Option<Import>,
+    pub(crate) shots: Vec<Shot>,
+    pub(crate) importing: Option<JoinHandle<()>>,
+    pub(crate) guests: usize,
     keepers: HashMap<LibraryId, Sender<Signal>>,
     listeners: Vec<Sender<Arc<Frame>>>,
 }
 
 impl Hub {
-    pub(crate) fn open(paths: Paths, pool: Pool, drives: Option<Drives>) -> Result<Self, Error> {
+    pub(crate) fn open(
+        paths: Paths,
+        pool: Pool,
+        drives: Option<Drives>,
+        launcher: Launcher,
+    ) -> Result<Self, Error> {
         let store = Store::open(&paths.index())?;
         let state = State {
             timeline: Timeline::new(store.items()?),
@@ -73,6 +100,12 @@ impl Hub {
             albums: store.albums()?,
             removable: Vec::new(),
             new_drives: Vec::new(),
+            sources: Vec::new(),
+            session: None,
+            import: None,
+            shots: Vec::new(),
+            importing: None,
+            guests: 0,
             keepers: HashMap::new(),
             listeners: Vec::new(),
             store,
@@ -81,13 +114,14 @@ impl Hub {
             paths,
             pool,
             drives,
+            launcher,
             state: Mutex::new(state),
             producing: Mutex::default(),
             produced: Condvar::new(),
         })
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -131,6 +165,7 @@ impl Hub {
                 name: filesystem.name.clone(),
             })
             .collect();
+        state.refresh_sources();
         state.refresh_drives()
     }
 
@@ -148,6 +183,9 @@ impl Hub {
             new_drives: state.new_drives.clone(),
             albums: state.albums.clone(),
             items: state.timeline.items().to_vec(),
+            sources: state.sources.clone(),
+            import: state.import.clone(),
+            shots: state.shots.clone(),
         };
         drop(listener.send(Arc::new(Frame::Event(Event::Snapshot(snapshot)))));
         state.listeners.push(listener);
@@ -188,8 +226,31 @@ impl Hub {
                 hub.change_albums(|store| store.remove_from_album(album, &items))?;
             }
             Request::Open(item) => return hub.open_item(item).map(Response::Opened),
+            Request::Locate(library) => return hub.locate(library).map(Response::Located),
+            Request::ChooseFolder { library, folder } => {
+                let root = hub.locate(library)?.canonicalize()?;
+                let folder = folder.canonicalize()?;
+                let inside = folder
+                    .strip_prefix(root)
+                    .map_err(|_elsewhere| BadFolder::Outside)?;
+                return Ok(Response::FolderChosen(inside.to_owned().try_into()?));
+            }
+            Request::OpenImport { device, library } => Self::open_import(hub, device, library)?,
+            Request::LeaveImport => hub.state().leave_import(),
+            Request::Preview(shot) => return hub.preview(shot).map(Response::Previewed),
+            Request::Copy(copy) => hub.copy(copy)?,
+            Request::ContinueCopying => hub.continue_copying()?,
+            Request::StopCopying => hub.stop_copying()?,
         }
         Ok(Response::Done)
+    }
+
+    pub(crate) fn locate(&self, library: LibraryId) -> Result<PathBuf, Error> {
+        let state = self.state();
+        let library = state.libraries.iter().find(|known| known.id == library);
+        library
+            .and_then(|library| volumes::resolve(&library.place))
+            .ok_or(Error::LibraryOffline)
     }
 
     fn add_library(hub: &Arc<Self>, name: &str, folder: &Path) -> Result<LibraryId, Error> {
@@ -218,6 +279,7 @@ impl Hub {
 
     fn forget_library(&self, library: LibraryId) -> Result<(), Error> {
         let mut state = self.state();
+        let import = state.drop_import(library);
         if let Some(keeper) = state.keepers.remove(&library) {
             drop(keeper.send(Signal::Stop));
         }
@@ -225,7 +287,12 @@ impl Hub {
         state.libraries.retain(|known| known.id != library);
         state.tell_libraries();
         state.refresh_drives()?;
-        state.show(change)
+        state.show(change)?;
+        drop(state);
+        if let Some(import) = import {
+            import.stop(Duration::ZERO);
+        }
+        Ok(())
     }
 
     pub(crate) fn set_presence(&self, library: LibraryId, presence: Presence) {
@@ -372,7 +439,7 @@ impl Hub {
             .join(format!("{folder}/{name}.{extension}"))
     }
 
-    fn produce(
+    pub(crate) fn produce(
         &self,
         target: PathBuf,
         task: impl FnOnce(PathBuf) -> Task,
@@ -398,7 +465,7 @@ impl Hub {
 }
 
 impl State {
-    fn tell(&mut self, event: Event) {
+    pub(crate) fn tell(&mut self, event: Event) {
         let frame = Arc::new(Frame::Event(event));
         self.listeners
             .retain(|listener| match listener.try_send(Arc::clone(&frame)) {
@@ -421,6 +488,32 @@ impl State {
             .collect()
     }
 
+    fn refresh_sources(&mut self) {
+        let sources: Vec<_> = self
+            .removable
+            .iter()
+            .map(|drive| Source {
+                device: Device::Drive {
+                    volume: drive.volume.clone(),
+                },
+                name: drive.name.clone(),
+            })
+            .collect();
+        if sources != self.sources {
+            self.sources.clone_from(&sources);
+            self.tell(Event::Sources(sources));
+            if let Some(session) = &self.session {
+                session.wake();
+            }
+        }
+    }
+
+    pub(crate) fn touch(&self, library: LibraryId, paths: Vec<PathBuf>) {
+        if let Some(keeper) = self.keepers.get(&library) {
+            drop(keeper.send(Signal::Touched(paths)));
+        }
+    }
+
     fn refresh_drives(&mut self) -> Result<(), Error> {
         let known = self.known_volumes();
         let ignored = self.store.ignored_drives()?;
@@ -433,7 +526,7 @@ impl State {
         Ok(())
     }
 
-    fn show(&mut self, change: Change) -> Result<(), Error> {
+    pub(crate) fn show(&mut self, change: Change) -> Result<(), Error> {
         if change.is_empty() {
             return Ok(());
         }
@@ -442,7 +535,7 @@ impl State {
         self.refresh_albums()
     }
 
-    fn refresh_albums(&mut self) -> Result<(), Error> {
+    pub(crate) fn refresh_albums(&mut self) -> Result<(), Error> {
         let albums = self.store.albums()?;
         if albums != self.albums {
             self.albums.clone_from(&albums);
@@ -462,7 +555,7 @@ fn library(stored: StoredLibrary) -> Library {
     }
 }
 
-fn named(name: &str) -> Result<String, Error> {
+pub(crate) fn named(name: &str) -> Result<String, Error> {
     let name = name.trim();
     if name.is_empty() {
         return Err(Error::NoName);

@@ -4,8 +4,7 @@ use rune::{El, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
 
 use crate::dialogs::{self, Dialog};
 use crate::icons::Icon;
-use crate::numbers::float;
-use crate::photos::counted;
+use crate::numbers::{counted, float};
 use crate::pictures::Picture;
 use crate::shell::{MARGIN, Scene};
 use crate::state::{Route, State};
@@ -91,7 +90,7 @@ fn card(s: &State, p: &Palette, album: &Album, first: Option<&Item>, size: f32) 
             face.child(Icon::Album.draw(32.0).color(p.soft))
         }
     };
-    let count = counted(album.items.len());
+    let count = counted(&album.items.len());
     pressable(
         col().key(format!("album-{}", id.0)),
         "link",

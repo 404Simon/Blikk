@@ -1,8 +1,9 @@
-use blikk_core::item::{Library, Place, Presence};
+use blikk_core::import::{Device, Source};
+use blikk_core::item::{Library, Place, Presence, Progress};
 use rune::{El, ScrollSpec, Spring, Tx, col, el, row, text};
 
 use crate::icons::Icon;
-use crate::numbers::float;
+use crate::numbers::share;
 use crate::shell::Scene;
 use crate::state::{Route, State};
 use crate::theme::{self, CONTROL, ICON, Palette, RADIUS};
@@ -32,14 +33,10 @@ pub(crate) fn view(scene: &Scene) -> El {
         .libraries
         .iter()
         .map(|library| library_entry(s, p, library, is_open));
-    let heading = is_open.then(|| {
-        text("Libraries")
-            .font(theme::SMALL_STRONG)
-            .color(p.soft)
-            .px(8.0)
-            .pt(16.0)
-            .pb(6.0)
-    });
+    let divider = || (!is_open).then(|| el().w_full().h(1.0).my(10.0).fill(p.line));
+    let sources = s.importing.sources.iter().enumerate();
+    let sources = sources.map(|(index, source)| source_entry(s, p, source, index, is_open));
+    let has_sources = !s.importing.sources.is_empty();
     let places = col()
         .key("places")
         .grow(1.0)
@@ -65,9 +62,12 @@ pub(crate) fn view(scene: &Scene) -> El {
             Route::Albums,
             None,
         ))
-        .children(heading)
-        .children((!is_open).then(|| el().w_full().h(1.0).my(10.0).fill(p.line)))
-        .children(libraries);
+        .children(is_open.then(|| section(p, "Libraries")))
+        .children(divider())
+        .children(libraries)
+        .children((has_sources && is_open).then(|| section(p, "Import from")))
+        .children(has_sources.then(divider).flatten())
+        .children(sources);
     col()
         .key("sidebar")
         .role("navigation")
@@ -109,6 +109,15 @@ pub(crate) fn view(scene: &Scene) -> El {
         ))
 }
 
+fn section(p: &Palette, title: &str) -> El {
+    text(title)
+        .font(theme::SMALL_STRONG)
+        .color(p.soft)
+        .px(8.0)
+        .pt(16.0)
+        .pb(6.0)
+}
+
 fn entry(
     s: &State,
     p: &Palette,
@@ -120,9 +129,24 @@ fn entry(
 ) -> El {
     let is_current = match route {
         Route::Albums => matches!(s.route, Route::Albums | Route::Album(_)),
-        Route::Photos | Route::Library(_) | Route::Album(_) | Route::Settings => s.route == route,
+        Route::Photos | Route::Library(_) | Route::Album(_) | Route::Import | Route::Settings => {
+            s.route == route
+        }
     };
     let is_open = s.preferences.has_sidebar;
+    link(p, icon, label, key, is_current, is_open, note)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(route, tx))
+}
+
+fn link(
+    p: &Palette,
+    icon: Icon,
+    label: &str,
+    key: &str,
+    is_current: bool,
+    is_open: bool,
+    note: Option<El>,
+) -> El {
     let (fill, ink) = if is_current {
         (p.accent.alpha(0.14), p.accent_text)
     } else {
@@ -149,8 +173,7 @@ fn entry(
         .fill(fill)
         .hover_fill(if is_current { fill } else { p.hover })
         .child(name)
-        .children(note)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(route, tx));
+        .children(note);
     if is_open {
         element
     } else {
@@ -177,22 +200,8 @@ fn library_entry(s: &State, p: &Palette, library: &Library, is_open: bool) -> El
                         .pb(6.0),
                 );
             }
-            let progress_of = library.progress.as_ref()?;
-            let label = format!("{} of {}", progress_of.done, progress_of.total);
-            Some(
-                col()
-                    .w_full()
-                    .pl(34.0)
-                    .pr(10.0)
-                    .pb(8.0)
-                    .gap(6.0)
-                    .child(progress(
-                        p,
-                        "Import",
-                        share(progress_of.done, progress_of.total),
-                    ))
-                    .child(text(label).font(theme::tabular(theme::SMALL)).color(p.soft)),
-            )
+            let Progress { done, total } = library.progress?;
+            Some(progress_note(p, "Import", done, total, share(done, total)))
         })
         .flatten();
     let described_by = format!("offline-{key}");
@@ -205,8 +214,45 @@ fn library_entry(s: &State, p: &Palette, library: &Library, is_open: bool) -> El
     }
 }
 
-fn share(done: u64, total: u64) -> f32 {
-    let [done, total] =
-        [done, total].map(|count| float(usize::try_from(count).unwrap_or_default()));
-    if total > 0.0 { done / total } else { 0.0 }
+fn progress_note(p: &Palette, what: &str, done: u64, total: u64, share: f32) -> El {
+    col()
+        .w_full()
+        .pl(34.0)
+        .pr(10.0)
+        .pb(8.0)
+        .gap(6.0)
+        .child(progress(p, what, share))
+        .child(
+            text(format!("{done} of {total}"))
+                .font(theme::tabular(theme::SMALL))
+                .color(p.soft),
+        )
+}
+
+fn source_entry(s: &State, p: &Palette, source: &Source, index: usize, is_open: bool) -> El {
+    let Device::Drive { .. } = &source.device;
+    let import = s.importing.import.as_ref();
+    let copying = import
+        .filter(|import| import.source.device == source.device)
+        .and_then(|import| import.copying);
+    let note = copying.filter(|_| is_open).map(|copying| {
+        let share = share(copying.done_bytes, copying.total_bytes);
+        progress_note(p, "Copying", copying.done, copying.total, share)
+    });
+    let is_current = s.route == Route::Import
+        && s.importing
+            .source()
+            .is_some_and(|open| open.device == source.device);
+    let source = source.clone();
+    let key = format!("source-{index}");
+    link(
+        p,
+        Icon::Import,
+        &source.name,
+        &key,
+        is_current,
+        is_open,
+        note,
+    )
+    .on_press(move |s: &mut State, tx: &mut Tx| s.import_from(source.clone(), tx))
 }
