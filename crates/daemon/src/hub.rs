@@ -150,7 +150,8 @@ impl Hub {
                 return Self::add_library(hub, &name, &folder).map(Response::LibraryAdded);
             }
             Request::RenameLibrary { library, name } => {
-                hub.state().store.rename_library(library, &named(&name)?)?;
+                let name = named(&name)?;
+                hub.state().store.rename_library(library, &name)?;
                 hub.change_library(library, |library| library.name = name);
             }
             Request::ForgetLibrary(library) => hub.forget_library(library)?,
