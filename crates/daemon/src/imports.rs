@@ -596,9 +596,13 @@ impl Hub {
             album => album,
         };
         let chosen: HashSet<_> = copy.shots.into_iter().collect();
-        let mut state = self.state();
-        let session = state.session.clone().ok_or(Error::NoImport)?;
+        let session = self.state().session.clone().ok_or(Error::NoImport)?;
         let listed = session.listed.get().ok_or(Error::NoImport)?;
+        let free = free_space(&session.root)?;
+        let mut state = self.state();
+        if !state.is_open(&session) {
+            return Err(Error::NoImport);
+        }
         let chosen = state
             .shots
             .iter()
@@ -612,7 +616,7 @@ impl Hub {
         let copying = state.import.as_ref().and_then(|import| import.copying);
         let copying = copying.unwrap_or_default();
         needed += copying.total_bytes.saturating_sub(copying.done_bytes);
-        let missing = needed.saturating_sub(free_space(&session.root)?);
+        let missing = needed.saturating_sub(free);
         if missing > 0 {
             return Err(Error::Full(missing.div_ceil(MEGABYTE)));
         }
@@ -620,8 +624,8 @@ impl Hub {
         state
             .store
             .enqueue(&session.import, &paths, folder.as_deref(), album.as_ref())?;
-        state.refresh_albums()?;
-        state.start_copying(&session, listed)
+        state.start_copying(&session, listed)?;
+        state.refresh_albums()
     }
 
     pub(crate) fn continue_copying(&self) -> Result<(), Error> {

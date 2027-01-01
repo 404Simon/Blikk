@@ -334,7 +334,12 @@ fn create_folder(root: &Path, folder: &Path) -> io::Result<()> {
 
 fn add(from: &Path, to: &Path) -> io::Result<bool> {
     let added = match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Err(Errno::INVAL | Errno::NOSYS) => linkat(CWD, from, CWD, to, AtFlags::empty()),
+        Err(unsupported @ (Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP)) => {
+            match linkat(CWD, from, CWD, to, AtFlags::empty()) {
+                Err(Errno::PERM | Errno::OPNOTSUPP) => Err(unsupported),
+                linked => linked,
+            }
+        }
         renamed => renamed,
     };
     match added {
