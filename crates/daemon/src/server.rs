@@ -106,7 +106,12 @@ fn write(
                 Err(_) => return writer.get_ref().shutdown(std::net::Shutdown::Both),
             },
             recv(replies) -> reply => match reply {
-                Ok(reply) => frame::write(&mut writer, &reply)?,
+                Ok(reply) => {
+                    for event in events.try_iter() {
+                        frame::write(&mut writer, &*event)?;
+                    }
+                    frame::write(&mut writer, &reply)?;
+                }
                 Err(_) => return Ok(()),
             },
         }
