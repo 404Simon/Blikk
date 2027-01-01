@@ -29,6 +29,13 @@ pub struct Imported {
     pub file: Known,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copied {
+    pub original: Original,
+    pub file: PathBuf,
+    pub fingerprint: Fingerprint,
+}
+
 pub type Fingerprints = HashMap<u64, HashMap<Fingerprint, Known>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,9 +58,18 @@ fn queued(row: &Row) -> rusqlite::Result<Queued> {
 fn remember(
     transaction: &Transaction,
     import: &Import,
-    original: &Original,
-    file: &Path,
+    Copied {
+        original,
+        file,
+        fingerprint,
+    }: &Copied,
 ) -> rusqlite::Result<()> {
+    transaction
+        .prepare_cached(
+            "UPDATE files SET fingerprint = ?3
+             WHERE library = ?1 AND path = ?2 AND fingerprint IS NULL",
+        )?
+        .execute(params![import.library.0, bytes(file), fingerprint.0])?;
     transaction
         .prepare_cached(
             "INSERT OR REPLACE INTO imported (library, device, path, bytes, modified, file)
@@ -207,7 +223,7 @@ impl Store {
         &mut self,
         import: &Import,
         queued: &Queued,
-        copies: &[(Original, PathBuf)],
+        copies: &[Copied],
         added: &[Found],
     ) -> Result<Change> {
         let transaction = self.connection.transaction()?;
@@ -230,17 +246,17 @@ impl Store {
                     bytes(&found.path)
                 ])?;
         }
-        for (original, file) in copies {
-            remember(&transaction, import, original, file)?;
+        for copy in copies {
+            remember(&transaction, import, copy)?;
         }
         dequeue(&transaction, queued)?;
         finish(transaction, &groups, before)
     }
 
-    pub fn remember(&mut self, import: &Import, copies: &[(Original, PathBuf)]) -> Result<()> {
+    pub fn remember(&mut self, import: &Import, copies: &[Copied]) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        for (original, file) in copies {
-            remember(&transaction, import, original, file)?;
+        for copy in copies {
+            remember(&transaction, import, copy)?;
         }
         transaction.commit()?;
         Ok(())

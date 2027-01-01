@@ -18,7 +18,7 @@ use blikk_core::protocol::{Copy, Event};
 use blikk_import::process::{self, Address, Failure, Opening, Remote};
 use blikk_import::shelf::Placing;
 use blikk_import::source::SourceFile;
-use blikk_library::imports::{self, Imported, Queued};
+use blikk_library::imports::{self, Copied, Imported, Queued};
 use blikk_library::reconcile::Known;
 use blikk_library::scan::scan;
 use blikk_library::scope::Scopes;
@@ -246,8 +246,13 @@ impl Session {
             .iter()
             .zip(found)
             .filter_map(|(file, found)| {
-                let known = fingerprints.get(&file.bytes)?.get(&found?)?;
-                is_there(known).then(|| (original(file), known.path.clone()))
+                let fingerprint = found?;
+                let known = fingerprints.get(&file.bytes)?.get(&fingerprint)?;
+                is_there(known).then(|| Copied {
+                    original: original(file),
+                    file: known.path.clone(),
+                    fingerprint,
+                })
             })
             .collect();
         Ok(hub.state().store.remember(&self.import, &recognised)?)
@@ -271,8 +276,8 @@ impl Session {
         let has_stopped = || self.has_stopped(stops);
         match self.transfer(hub, importer, queued, files, before, &has_stopped) {
             Ok(None) => Ok(()),
-            Ok(Some(places)) => {
-                hub.record(self, queued, files, &places)?;
+            Ok(Some(copies)) => {
+                hub.record(self, queued, &copies)?;
                 hub.state()
                     .finish_shot(self, stops, shot, after, ShotState::Copied);
                 Ok(())
@@ -302,7 +307,7 @@ impl Session {
         files: &[SourceFile],
         before: u64,
         has_stopped: &dyn Fn() -> bool,
-    ) -> Result<Option<Vec<PathBuf>>, Failure> {
+    ) -> Result<Option<Vec<Copied>>, Failure> {
         let fetched = importer.fetch(files.to_vec(), &mut |bytes| {
             hub.change_import(self, |import| {
                 if let Some(copying) = &mut import.copying
@@ -320,16 +325,36 @@ impl Session {
             .folder
             .clone()
             .unwrap_or_else(|| folder_of_day(taken(hub, files, &fetched)));
+        let fingerprints = fetched
+            .iter()
+            .map(|fetched| Fingerprint::of_file(&File::open(fetched)?))
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(|error| Failure {
+                reason: error.to_string(),
+                is_cancelled: false,
+                ends_the_import: true,
+            })?;
         let placing = files
             .iter()
             .zip(fetched)
-            .map(|(file, fetched)| Placing {
+            .zip(&fingerprints)
+            .map(|((file, fetched), fingerprint)| Placing {
                 name: file.path.file_name().unwrap_or_default().to_owned(),
-                twins: hub.twins(self.import.library, file.bytes, &fetched),
+                twins: hub.twins(self.import.library, file.bytes, *fingerprint),
                 fetched,
             })
             .collect();
-        importer.place(placing, folder).map(Some)
+        let places = importer.place(placing, folder)?;
+        let copies = files.iter().zip(places).zip(fingerprints);
+        Ok(Some(
+            copies
+                .map(|((file, place), fingerprint)| Copied {
+                    original: original(file),
+                    file: place,
+                    fingerprint,
+                })
+                .collect(),
+        ))
     }
 }
 
@@ -534,45 +559,31 @@ impl Hub {
         copying.unwrap_or_default().done_bytes
     }
 
-    fn twins(&self, library: LibraryId, bytes: u64, fetched: &Path) -> Vec<PathBuf> {
-        let find = || -> Result<_, Error> {
-            let fingerprint = Fingerprint::of_file(&File::open(fetched)?)?;
-            Ok(self.state().store.twins(library, bytes, fingerprint)?)
-        };
-        find()
+    fn twins(&self, library: LibraryId, bytes: u64, fingerprint: Fingerprint) -> Vec<PathBuf> {
+        let twins = self.state().store.twins(library, bytes, fingerprint);
+        twins
             .inspect_err(|error| tracing::error!("could not look for copies: {error}"))
             .unwrap_or_default()
     }
 
-    fn record(
-        &self,
-        session: &Session,
-        queued: &Queued,
-        files: &[SourceFile],
-        places: &[PathBuf],
-    ) -> Result<(), End> {
+    fn record(&self, session: &Session, queued: &Queued, copies: &[Copied]) -> Result<(), End> {
         let mut scopes = Scopes::default();
-        for place in places {
-            scopes.add(place.clone());
+        for copy in copies {
+            scopes.add(copy.file.clone());
         }
         let added = scan(&session.root, &scopes)?.found;
-        let is_added = |place: &PathBuf| added.iter().any(|found| found.path == *place);
-        if let Some(lost) = places.iter().find(|place| !is_added(place)) {
-            let reason = format!("{} disappeared from the library", lost.display());
+        let is_added = |copy: &&Copied| added.iter().any(|found| found.path == copy.file);
+        if let Some(lost) = copies.iter().find(|copy| !is_added(copy)) {
+            let reason = format!("{} disappeared from the library", lost.file.display());
             return Err(End::Broken(reason));
         }
-        let copies: Vec<_> = files
-            .iter()
-            .map(original)
-            .zip(places.iter().cloned())
-            .collect();
         let mut state = self.state();
         let change = state
             .store
-            .finish_import(&session.import, queued, &copies, &added)?;
+            .finish_import(&session.import, queued, copies, &added)?;
         state.show(change)?;
         state.refresh_albums()?;
-        let touched = places.iter().map(|place| session.root.join(place));
+        let touched = copies.iter().map(|copy| session.root.join(&copy.file));
         state.touch(session.import.library, touched.collect());
         Ok(())
     }

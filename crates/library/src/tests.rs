@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::slice;
 
-use crate::imports::{Import, Original};
+use crate::imports::{Copied, Import, Original};
 use crate::reconcile::{Plan, reconcile};
 use crate::scan::scan;
 use crate::scope::Scopes;
@@ -245,7 +245,11 @@ fn a_finished_import_is_the_same_before_and_after_a_scan() {
             bytes: 5,
             modified: None,
         };
-        let copy = (original.clone(), PathBuf::from("day/IMG_1.HEIC"));
+        let copy = Copied {
+            original: original.clone(),
+            file: "day/IMG_1.HEIC".into(),
+            fingerprint: Fingerprint(7),
+        };
 
         if is_scanned_first {
             bench.update();
@@ -255,6 +259,8 @@ fn a_finished_import_is_the_same_before_and_after_a_scan() {
             .finish_import(&import, &queued, slice::from_ref(&copy), &found)
             .unwrap();
         bench.timeline.apply(change);
+        let prints = bench.store.fingerprints(bench.library).unwrap();
+        assert!(prints.values().any(|files| !files.is_empty()));
         bench.update();
 
         let item = bench.only();
@@ -262,7 +268,7 @@ fn a_finished_import_is_the_same_before_and_after_a_scan() {
         assert_eq!(bench.store.albums().unwrap()[0].items, [item.id]);
         let imported = bench.store.imported(&import).unwrap();
         assert_eq!(imported[0].original, original);
-        assert_eq!(imported[0].file.path, copy.1);
+        assert_eq!(imported[0].file.path, copy.file);
         assert_eq!(bench.store.next_in_queue(&import).unwrap(), None);
         assert_eq!(bench.files().len(), 2);
 
