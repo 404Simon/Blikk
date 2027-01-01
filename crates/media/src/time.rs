@@ -44,7 +44,7 @@ pub(crate) fn filmed(created: &gstreamer::DateTime) -> Option<LocalTime> {
     match pieces.to_numeric_offset() {
         Some(offset) if offset != Offset::UTC => plausible(taken),
         _ => {
-            let utc = taken.to_zoned(TimeZone::UTC).ok()?;
+            let utc = taken.to_zoned_datetime(TimeZone::UTC).ok()?;
             plausible(utc.with_time_zone(TimeZone::system()).datetime())
         }
     }
@@ -70,7 +70,11 @@ fn civil_time(taken: &exif::DateTime) -> Option<DateTime> {
 }
 
 fn plausible(time: DateTime) -> Option<LocalTime> {
-    let seconds = time.to_zoned(TimeZone::UTC).ok()?.timestamp().as_second();
+    let seconds = time
+        .to_zoned_datetime(TimeZone::UTC)
+        .ok()?
+        .timestamp()
+        .as_second();
     (time.year() >= FIRST_YEAR).then_some(LocalTime(seconds))
 }
 

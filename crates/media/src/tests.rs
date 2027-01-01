@@ -73,7 +73,7 @@ fn local(year: i16, month: i8, day: i8, hour: i8) -> LocalTime {
     let taken = jiff::civil::date(year, month, day).at(hour, 0, 0, 0);
     LocalTime(
         taken
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
             .unwrap()
             .timestamp()
             .as_second(),
@@ -286,7 +286,7 @@ fn a_video_is_dated_by_when_it_was_filmed() {
 
     let here = jiff::Timestamp::from_second(filmed.into())
         .unwrap()
-        .to_zoned(TimeZone::system());
+        .to_zoned_datetime(TimeZone::system());
     assert_eq!(
         inspect(&path).unwrap().taken,
         LocalTime(i64::from(filmed) + i64::from(here.offset().seconds()))

@@ -20,7 +20,7 @@ pub(crate) fn date_time(time: LocalTime) -> DateTime {
 }
 
 pub(crate) fn today() -> Date {
-    jiff::Zoned::now().date()
+    jiff::ZonedDateTime::now().date()
 }
 
 pub(crate) fn day_label(day: Date, today: Date) -> String {

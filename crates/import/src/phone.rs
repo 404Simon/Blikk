@@ -322,7 +322,7 @@ fn nanoseconds(time: DateTime) -> Option<i64> {
             0,
         )
         .ok()?
-        .to_zoned(TimeZone::system())
+        .to_zoned_datetime(TimeZone::system())
         .ok()?
         .timestamp()
         .as_second()

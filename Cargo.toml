@@ -69,7 +69,7 @@ landlock = "0.4"
 libheif-rs = { version = "3.1", default-features = false, features = ["v1_17"] }
 icondata_core = "0.1"
 icondata_lu = "0.1"
-jiff = "0.2"
+jiff = "1.1"
 kamadak-exif = "0.6"
 mtp-rs = "0.43.1"
 notify = "9"
