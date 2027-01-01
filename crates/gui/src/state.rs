@@ -1,10 +1,10 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use blikk_core::client::Answer;
-use blikk_core::item::{Album, AlbumId, Item, ItemId, Library, LibraryId, Presence};
+use blikk_core::item::{Album, AlbumId, Drive, Item, ItemId, Library, LibraryId, Presence};
 use blikk_core::paths::Paths;
 use blikk_core::protocol::{Event, Request, Response};
 use blikk_core::timeline::Timeline;
@@ -54,6 +54,8 @@ pub(crate) struct State {
     pub(crate) timeline: Timeline,
     pub(crate) libraries: Vec<Library>,
     pub(crate) albums: Vec<Album>,
+    pub(crate) new_drives: Vec<Drive>,
+    pub(crate) put_off: HashSet<String>,
     pub(crate) route: Route,
     pub(crate) shown: Vec<Item>,
     pub(crate) layout: Rc<Layout>,
@@ -83,6 +85,8 @@ impl State {
             timeline: Timeline::default(),
             libraries: Vec::new(),
             albums: Vec::new(),
+            new_drives: Vec::new(),
+            put_off: HashSet::new(),
             route: Route::Photos,
             shown: Vec::new(),
             layout: Rc::default(),
@@ -106,6 +110,7 @@ impl State {
                 self.timeline = Timeline::new(snapshot.items);
                 self.libraries = snapshot.libraries;
                 self.albums = snapshot.albums;
+                self.set_new_drives(snapshot.new_drives);
                 self.is_loaded = true;
                 tx.instant();
             }
@@ -122,6 +127,10 @@ impl State {
                 if has_same_photos && self.is_route_known() {
                     return;
                 }
+            }
+            Event::NewDrives(drives) => {
+                self.set_new_drives(drives);
+                return;
             }
             Event::Albums(albums) => {
                 self.albums = albums;
@@ -327,9 +336,10 @@ impl State {
         tx.wake_after(Duration::from_secs_f64(TOAST_SECONDS));
     }
 
-    pub(crate) fn choose_library(tx: &mut Tx) {
+    pub(crate) fn choose_library(tx: &mut Tx, directory: Option<PathBuf>) {
         let options = FileDialogOptions {
             title: "Choose a folder with photos".to_owned(),
+            directory,
             ..FileDialogOptions::default()
         };
         tx.open_folder(options, |state: &mut Self, answer, tx| match answer {

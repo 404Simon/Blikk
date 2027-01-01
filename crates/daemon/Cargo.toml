@@ -16,6 +16,7 @@ blikk-core.workspace = true
 blikk-library.workspace = true
 blikk-media.workspace = true
 crossbeam-channel.workspace = true
+futures-util.workspace = true
 landlock.workspace = true
 notify.workspace = true
 rustix.workspace = true
@@ -23,10 +24,12 @@ serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+zbus.workspace = true
 
 [dev-dependencies]
 image.workspace = true
 tempfile.workspace = true
+zbus = { workspace = true, features = ["object-manager"] }
 
 [lints]
 workspace = true

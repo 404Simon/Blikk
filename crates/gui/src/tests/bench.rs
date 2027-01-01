@@ -86,6 +86,7 @@ pub(super) fn snapshot(items: Vec<Item>) -> Snapshot {
     Snapshot {
         libraries: vec![library(1, Presence::Online)],
         albums: vec![album(1, &[2, 3]), album(2, &[])],
+        new_drives: Vec::new(),
         items,
     }
 }

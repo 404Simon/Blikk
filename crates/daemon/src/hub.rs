@@ -1,9 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use blikk_core::item::{Album, Inspection, ItemId, Library, LibraryId, Place, Presence, Progress};
+use blikk_core::item::{
+    Album, Drive, Inspection, ItemId, Library, LibraryId, Place, Presence, Progress,
+};
 use blikk_core::paths::Paths;
 use blikk_core::protocol::{Event, Frame, Opened, Request, Response, Snapshot};
 use blikk_core::timeline::{Change, Timeline};
@@ -13,6 +15,7 @@ use blikk_library::scope::Scopes;
 use blikk_library::store::{self, Files, Job, Store, StoredLibrary, version};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 
+use crate::drives::{self, Drives, Filesystem};
 use crate::keeper::{self, Signal};
 use crate::pool::Pool;
 use crate::volumes;
@@ -35,6 +38,8 @@ pub(crate) enum Error {
     Gone,
     #[error("connect the drive to open this photo")]
     Offline,
+    #[error(transparent)]
+    Drive(#[from] drives::Error),
     #[error("{0}")]
     Unreadable(String),
 }
@@ -42,6 +47,7 @@ pub(crate) enum Error {
 pub(crate) struct Hub {
     pub(crate) paths: Paths,
     pub(crate) pool: Pool,
+    pub(crate) drives: Option<Drives>,
     state: Mutex<State>,
 }
 
@@ -50,17 +56,21 @@ struct State {
     timeline: Timeline,
     libraries: Vec<Library>,
     albums: Vec<Album>,
+    removable: Vec<Drive>,
+    new_drives: Vec<Drive>,
     keepers: HashMap<LibraryId, Sender<Signal>>,
     listeners: Vec<Sender<Arc<Frame>>>,
 }
 
 impl Hub {
-    pub(crate) fn open(paths: Paths, pool: Pool) -> Result<Self, Error> {
+    pub(crate) fn open(paths: Paths, pool: Pool, drives: Option<Drives>) -> Result<Self, Error> {
         let store = Store::open(&paths.index())?;
         let state = State {
             timeline: Timeline::new(store.items()?),
             libraries: store.libraries()?.into_iter().map(library).collect(),
             albums: store.albums()?,
+            removable: Vec::new(),
+            new_drives: Vec::new(),
             keepers: HashMap::new(),
             listeners: Vec::new(),
             store,
@@ -68,6 +78,7 @@ impl Hub {
         Ok(Self {
             paths,
             pool,
+            drives,
             state: Mutex::new(state),
         })
     }
@@ -96,11 +107,35 @@ impl Hub {
         }
     }
 
+    pub(crate) fn known_volumes(&self) -> HashSet<String> {
+        self.state().known_volumes()
+    }
+
+    pub(crate) fn set_drives(&self, present: &[Filesystem]) -> Result<(), Error> {
+        let mut state = self.state();
+        state.removable = present
+            .iter()
+            .filter(|filesystem| filesystem.is_removable)
+            .map(|filesystem| Drive {
+                volume: filesystem.volume.clone(),
+                name: filesystem.name.clone(),
+            })
+            .collect();
+        state.refresh_drives()
+    }
+
+    fn ignore_drive(&self, volume: &str) -> Result<(), Error> {
+        let mut state = self.state();
+        state.store.ignore_drive(volume)?;
+        state.refresh_drives()
+    }
+
     pub(crate) fn listen(&self) -> Receiver<Arc<Frame>> {
         let (listener, frames) = bounded(QUEUED_FRAMES);
         let mut state = self.state();
         let snapshot = Snapshot {
             libraries: state.libraries.clone(),
+            new_drives: state.new_drives.clone(),
             albums: state.albums.clone(),
             items: state.timeline.items().to_vec(),
         };
@@ -119,6 +154,11 @@ impl Hub {
                 hub.change_library(library, |library| library.name = name);
             }
             Request::ForgetLibrary(library) => hub.forget_library(library)?,
+            Request::OpenDrive { volume } => {
+                let drives = hub.drives.as_ref().ok_or(drives::Error::Gone)?;
+                return Ok(Response::DriveOpened(drives.open(&volume)?));
+            }
+            Request::IgnoreDrive { volume } => hub.ignore_drive(&volume)?,
             Request::CreateAlbum { name, items } => {
                 let name = named(&name)?;
                 let album = hub.change_albums(|store| store.create_album(&name, &items))?;
@@ -156,6 +196,7 @@ impl Hub {
             let stored = StoredLibrary { id, name, place };
             state.libraries.push(library(stored.clone()));
             state.tell_libraries();
+            state.refresh_drives()?;
             stored
         };
         let id = stored.id;
@@ -171,8 +212,8 @@ impl Hub {
         let change = state.store.forget_library(library)?;
         state.libraries.retain(|known| known.id != library);
         state.tell_libraries();
-        state.show(change)?;
-        Ok(())
+        state.refresh_drives()?;
+        state.show(change)
     }
 
     pub(crate) fn set_presence(&self, library: LibraryId, presence: Presence) {
@@ -337,6 +378,28 @@ impl State {
 
     fn tell_libraries(&mut self) {
         self.tell(Event::Libraries(self.libraries.clone()));
+    }
+
+    fn known_volumes(&self) -> HashSet<String> {
+        self.libraries
+            .iter()
+            .filter_map(|library| match &library.place {
+                Place::Drive { volume, .. } => Some(volume.clone()),
+                Place::Folder(_) => None,
+            })
+            .collect()
+    }
+
+    fn refresh_drives(&mut self) -> Result<(), Error> {
+        let known = self.known_volumes();
+        let ignored = self.store.ignored_drives()?;
+        let mut drives = self.removable.clone();
+        drives.retain(|drive| !known.contains(&drive.volume) && !ignored.contains(&drive.volume));
+        if drives != self.new_drives {
+            self.new_drives.clone_from(&drives);
+            self.tell(Event::NewDrives(drives));
+        }
+        Ok(())
     }
 
     fn show(&mut self, change: Change) -> Result<(), Error> {

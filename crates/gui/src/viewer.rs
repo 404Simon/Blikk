@@ -223,7 +223,7 @@ impl State {
             self.link
                 .send(Request::Open(id), move |s, answer, _| match answer {
                     Ok(Response::Opened(opened)) => s.opened(id, Ok(opened), pixels),
-                    Ok(Response::Done | Response::LibraryAdded(_) | Response::AlbumCreated(_)) => {}
+                    Ok(_) => {}
                     Err(error) => s.opened(id, Err(error), pixels),
                 });
         }

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::item::{Album, AlbumId, Item, ItemId, Library, LibraryId};
+use crate::item::{Album, AlbumId, Drive, Item, ItemId, Library, LibraryId};
 use crate::timeline::Change;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -23,6 +23,8 @@ pub enum Request {
     AddLibrary { name: String, folder: PathBuf },
     RenameLibrary { library: LibraryId, name: String },
     ForgetLibrary(LibraryId),
+    OpenDrive { volume: String },
+    IgnoreDrive { volume: String },
     CreateAlbum { name: String, items: Vec<ItemId> },
     RenameAlbum { album: AlbumId, name: String },
     DeleteAlbum(AlbumId),
@@ -35,6 +37,7 @@ pub enum Request {
 pub enum Response {
     Done,
     LibraryAdded(LibraryId),
+    DriveOpened(PathBuf),
     AlbumCreated(AlbumId),
     Opened(Opened),
 }
@@ -50,6 +53,7 @@ pub struct Opened {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub libraries: Vec<Library>,
+    pub new_drives: Vec<Drive>,
     pub albums: Vec<Album>,
     pub items: Vec<Item>,
 }
@@ -58,6 +62,7 @@ pub struct Snapshot {
 pub enum Event {
     Snapshot(Snapshot),
     Libraries(Vec<Library>),
+    NewDrives(Vec<Drive>),
     Albums(Vec<Album>),
     Items(Change),
 }

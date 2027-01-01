@@ -3,7 +3,7 @@ use rune::{Cx, El, Transition, Tx, el, row, text};
 use crate::preferences::Theme;
 use crate::state::{Route, State};
 use crate::theme::{self, Palette};
-use crate::{albums, dialogs, photos, scrubber, settings, sidebar, viewer, welcome};
+use crate::{albums, dialogs, drives, photos, scrubber, settings, sidebar, viewer, welcome};
 
 pub(crate) const MARGIN: f32 = 16.0;
 
@@ -36,6 +36,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.libraries.is_empty() {
         return root
             .child(welcome::view(&p, width, height))
+            .children(drives::prompt(s, &p))
             .children(toast(s, &p));
     }
     let side = sidebar::width(s);
@@ -64,6 +65,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         behind
     })
+    .children(s.viewer.is_none().then(|| drives::prompt(s, &p)).flatten())
     .children(
         s.viewer
             .as_ref()

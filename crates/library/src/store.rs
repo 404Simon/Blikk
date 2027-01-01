@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -99,6 +99,22 @@ impl Store {
             params![name, volume, bytes(folder)],
         )?;
         Ok(LibraryId(self.connection.last_insert_rowid()))
+    }
+
+    pub fn ignore_drive(&mut self, volume: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO ignored_drives (volume) VALUES (?1)",
+            [volume],
+        )?;
+        Ok(())
+    }
+
+    pub fn ignored_drives(&self) -> Result<HashSet<String>> {
+        let mut query = self
+            .connection
+            .prepare_cached("SELECT volume FROM ignored_drives")?;
+        let volumes = query.query_map([], |row| row.get(0))?;
+        Ok(volumes.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn rename_library(&mut self, library: LibraryId, name: &str) -> Result<()> {

@@ -1,4 +1,5 @@
 mod confine;
+mod drives;
 mod hub;
 mod keeper;
 mod pool;
@@ -15,6 +16,7 @@ use blikk_core::paths::Paths;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
+use drives::Drives;
 use hub::Hub;
 use pool::Pool;
 use server::Server;
@@ -47,9 +49,13 @@ fn serve() -> Result<(), Box<dyn Error>> {
     let paths = Paths::find()?;
     let server = Server::bind(&paths)?;
     confine::to_own_folders(&paths)?;
-    let hub = Arc::new(Hub::open(paths, Pool::start()?)?);
+    let drives = Drives::connect()
+        .inspect_err(|error| tracing::warn!("new drives go unnoticed: {error}"))
+        .ok();
+    let hub = Arc::new(Hub::open(paths, Pool::start()?, drives)?);
     volumes::watch(&hub)?;
     Hub::keep_libraries(&hub)?;
+    drives::watch(&hub);
     server.run(&hub)?;
     Ok(())
 }

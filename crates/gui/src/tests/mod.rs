@@ -1,6 +1,6 @@
 mod bench;
 
-use blikk_core::item::{AlbumId, ItemId, Presence, Progress, Thumbnail};
+use blikk_core::item::{AlbumId, Drive, ItemId, Presence, Progress, Thumbnail};
 use blikk_core::protocol::{Event, Request, Response, Snapshot};
 use blikk_core::timeline::Change;
 use rune::{Key, Mods, PhysicalInput};
@@ -15,12 +15,20 @@ fn usual(count: i64, per_day: i64) -> Bench {
     Bench::new(SIZE, true, snapshot(photos(count, per_day)))
 }
 
+fn drive(name: &str) -> Drive {
+    Drive {
+        volume: format!("volume of {name}"),
+        name: name.to_owned(),
+    }
+}
+
 fn with_drive(presence: Presence) -> Snapshot {
     let mut items = photos(6, 3);
     items.extend((7..=9).map(|id| photo(id, 2, 0)));
     Snapshot {
         libraries: vec![library(1, Presence::Online), library(2, presence)],
         albums: vec![album(1, &[2, 8])],
+        new_drives: vec![drive("SANDISK")],
         items,
     }
 }
@@ -66,6 +74,7 @@ fn every_screen_is_accessible_and_fits_the_window() {
             let empty = Snapshot {
                 libraries: Vec::new(),
                 albums: Vec::new(),
+                new_drives: vec![drive("SANDISK")],
                 items: Vec::new(),
             };
             check(&mut Bench::new(size, dark, empty), "welcome");
@@ -159,6 +168,26 @@ fn an_unplugged_drive_hides_its_photos_and_asks_for_it() {
     bench.click("go-albums");
     bench.click("album-1");
     assert!(bench.shows("Plug in “Library 2” to see 1 item more"));
+}
+
+#[test]
+fn a_new_drive_is_offered_until_it_is_put_off() {
+    let mut bench = usual(3, 3);
+    let drives = vec![drive("SANDISK"), drive("CANON")];
+    bench.tell(Event::NewDrives(drives.clone()));
+    assert!(bench.shows("“SANDISK” is connected"));
+
+    bench.click("drive-later");
+    assert!(bench.shows("“CANON” is connected"));
+    bench.click("drive-ignore");
+    let volume = drives[1].volume.clone();
+    assert_eq!(bench.request(), Request::IgnoreDrive { volume });
+    bench.tell(Event::NewDrives(drives[..1].to_vec()));
+    assert!(!bench.has("drive"));
+
+    bench.tell(Event::NewDrives(Vec::new()));
+    bench.tell(Event::NewDrives(drives[..1].to_vec()));
+    assert!(bench.shows("“SANDISK” is connected"));
 }
 
 #[test]

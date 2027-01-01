@@ -39,7 +39,7 @@ pub(crate) fn view(scene: &Scene) -> El {
             button(p, "add-library", "Add folder", Look::Quiet)
                 .self_start()
                 .mt(12.0)
-                .on_press(|_: &mut State, tx: &mut Tx| State::choose_library(tx)),
+                .on_press(|_: &mut State, tx: &mut Tx| State::choose_library(tx, None)),
         );
     let note = "Blikk never changes, moves or deletes a file in your libraries.";
     col()

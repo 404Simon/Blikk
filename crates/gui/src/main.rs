@@ -4,6 +4,7 @@ mod albums;
 mod camera;
 mod days;
 mod dialogs;
+mod drives;
 mod icons;
 mod keys;
 mod layout;

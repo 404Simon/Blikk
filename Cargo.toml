@@ -58,6 +58,7 @@ blikk-library = { path = "crates/library" }
 blikk-media = { path = "crates/media" }
 crossbeam-channel = "0.5"
 data-encoding = "2"
+futures-util = { version = "0.3", default-features = false }
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
@@ -80,6 +81,7 @@ tempfile = "3"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 
 [profile.dev]
 debug = "line-tables-only"

@@ -54,7 +54,7 @@ pub(crate) fn view(p: &Palette, width: f32, height: f32) -> El {
                         .children(suggestion)
                         .child(
                             button(p, "choose-folder", label, look)
-                                .on_press(|_: &mut State, tx: &mut Tx| State::choose_library(tx)),
+                                .on_press(|_: &mut State, tx: &mut Tx| State::choose_library(tx, None)),
                         ),
                 ),
         )

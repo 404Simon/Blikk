@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use blikk_core::client::{Answer, Client, Listener};
-use blikk_core::item::{Album, Item, Library, LibraryId, Presence, Thumbnail};
+use blikk_core::item::{Album, Drive, Item, Library, LibraryId, Presence, Thumbnail};
 use blikk_core::paths::Paths;
 use blikk_core::protocol::{Event, Request, Response};
 use blikk_core::timeline::Timeline;
@@ -35,6 +35,7 @@ pub(crate) struct View {
     pub(crate) timeline: Timeline,
     pub(crate) libraries: Vec<Library>,
     pub(crate) albums: Vec<Album>,
+    pub(crate) new_drives: Vec<Drive>,
 }
 
 impl View {
@@ -46,6 +47,7 @@ impl View {
             timeline: Timeline::default(),
             libraries: Vec::new(),
             albums: Vec::new(),
+            new_drives: Vec::new(),
         }
     }
 
@@ -71,9 +73,11 @@ impl View {
                     self.timeline = Timeline::new(snapshot.items);
                     self.libraries = snapshot.libraries;
                     self.albums = snapshot.albums;
+                    self.new_drives = snapshot.new_drives;
                 }
                 Event::Libraries(libraries) => self.libraries = libraries,
                 Event::Albums(albums) => self.albums = albums,
+                Event::NewDrives(drives) => self.new_drives = drives,
                 Event::Items(change) => self.timeline.apply(change),
             }
         }
@@ -109,11 +113,15 @@ impl View {
 pub(crate) struct Bench {
     folder: TempDir,
     pub(crate) paths: Paths,
-    service: Child,
+    service: Option<Child>,
 }
 
 impl Bench {
     pub(crate) fn start() -> Self {
+        Self::prepare().launch()
+    }
+
+    pub(crate) fn prepare() -> Self {
         let folder = tempfile::tempdir().unwrap();
         fs::create_dir(folder.path().join("pictures")).unwrap();
         let root = folder.path();
@@ -122,22 +130,37 @@ impl Bench {
             cache: root.join("cache/blikk"),
             runtime: root.join("runtime/blikk"),
         };
-        let service = launch(root, &paths);
+        fs::create_dir_all(&paths.data).unwrap();
         Self {
             folder,
             paths,
-            service,
+            service: None,
+        }
+    }
+
+    pub(crate) fn launch(mut self) -> Self {
+        self.service = Some(launch(self.folder.path(), &self.paths, &self.bus()));
+        self
+    }
+
+    pub(crate) fn bus(&self) -> PathBuf {
+        self.folder.path().join("bus")
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut service) = self.service.take() {
+            service.kill().unwrap();
+            service.wait().unwrap();
         }
     }
 
     pub(crate) fn kill_and_restart(&mut self) {
-        self.service.kill().unwrap();
-        self.service.wait().unwrap();
-        self.service = launch(self.folder.path(), &self.paths);
+        self.stop();
+        self.service = Some(launch(self.folder.path(), &self.paths, &self.bus()));
     }
 
     pub(crate) fn process(&self) -> u32 {
-        self.service.id()
+        self.service.as_ref().unwrap().id()
     }
 
     pub(crate) fn view(&self) -> View {
@@ -188,17 +211,20 @@ impl Bench {
 
 impl Drop for Bench {
     fn drop(&mut self) {
-        drop(self.service.kill());
-        drop(self.service.wait());
+        self.stop();
     }
 }
 
-fn launch(root: &Path, paths: &Paths) -> Child {
+fn launch(root: &Path, paths: &Paths, bus: &Path) -> Child {
     let mut service = Command::new(env!("CARGO_BIN_EXE_blikk"))
         .arg("daemon")
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_CACHE_HOME", root.join("cache"))
         .env("XDG_RUNTIME_DIR", root.join("runtime"))
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", bus.display()),
+        )
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
