@@ -1,3 +1,4 @@
+use std::ffi::CStr;
 use std::io::{self, BufWriter};
 use std::path::PathBuf;
 use std::process;
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const COMMAND: &str = "worker";
 const LONGEST_TASK: Duration = Duration::from_secs(120);
+const NAME: &CStr = c"blikk-worker";
 const NICENESS: i32 = 10;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,6 +46,7 @@ enum Beat {
 }
 
 pub(crate) fn run() -> io::Result<()> {
+    rustix::thread::set_name(NAME)?;
     rustix::process::nice(NICENESS)?;
     let (beats, heard) = unbounded();
     std::thread::spawn(move || abort_when_stuck(&heard));

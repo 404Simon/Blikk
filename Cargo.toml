@@ -74,7 +74,7 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "2dbe6988f741a8a01e54ca6025c3693b7d9f1951", features = ["native-file-dialog"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
-rustix = { version = "1", features = ["event", "fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "process", "thread"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 tempfile = "3"

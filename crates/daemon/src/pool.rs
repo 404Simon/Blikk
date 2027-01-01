@@ -10,7 +10,9 @@ use crossbeam_channel::{Receiver, Sender, after, bounded, never, select_biased, 
 
 use crate::worker::{self, Outcome, Task};
 
-const IDLE: Duration = Duration::from_secs(10);
+const IDLE: Duration = Duration::from_secs(3);
+const FREE_LARGE_BUFFERS: &str =
+    "glibc.malloc.mmap_threshold=262144:glibc.malloc.trim_threshold=1048576";
 const MOST_WORKERS: usize = 8;
 
 #[derive(Clone)]
@@ -148,6 +150,7 @@ impl Worker {
         let mut process = Command::new(&setup.program)
             .arg(worker::COMMAND)
             .env("XDG_CACHE_HOME", &setup.cache)
+            .env("GLIBC_TUNABLES", FREE_LARGE_BUFFERS)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
