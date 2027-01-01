@@ -1,17 +1,19 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use blikk_core::client::Answer;
-use blikk_core::item::{Album, AlbumId, Drive, Item, ItemId, Library, LibraryId, Presence};
+use blikk_core::item::{
+    Album, AlbumId, Drive, Item, ItemId, Library, LibraryId, LocalTime, Presence,
+};
 use blikk_core::paths::Paths;
 use blikk_core::protocol::{Event, Request, Response};
 use blikk_core::timeline::Timeline;
 use rune::{FileDialogOptions, Tx, Waker};
 
 use crate::dialogs::Dialog;
-use crate::layout::{Layout, RowStep};
+use crate::layout::{Layout, Row, RowStep};
 use crate::link::Link;
 use crate::photos;
 use crate::pictures::Pictures;
@@ -43,6 +45,12 @@ pub(crate) struct Toast {
     until: f64,
 }
 
+struct Held {
+    item: ItemId,
+    taken: LocalTime,
+    below: f64,
+}
+
 pub(crate) struct State {
     pub(crate) link: Link,
     pub(crate) pictures: Option<Pictures>,
@@ -60,6 +68,8 @@ pub(crate) struct State {
     pub(crate) shown: Vec<Item>,
     pub(crate) layout: Rc<Layout>,
     pub(crate) scroll: Rc<Scroll>,
+    pub(crate) covers: HashMap<AlbumId, Item>,
+    heading: f32,
     pub(crate) window: (f32, f32),
     pub(crate) selection: Selection,
     pub(crate) viewer: Option<Viewer>,
@@ -91,6 +101,8 @@ impl State {
             shown: Vec::new(),
             layout: Rc::default(),
             scroll: Rc::default(),
+            covers: HashMap::new(),
+            heading: 0.0,
             window,
             selection: Selection::default(),
             viewer: None,
@@ -134,14 +146,19 @@ impl State {
             }
             Event::Albums(albums) => {
                 self.albums = albums;
-                if !matches!(self.route, Route::Album(_)) {
+                if !matches!(self.route, Route::Album(_) | Route::Albums) {
                     return;
                 }
             }
             Event::Items(change) => self.timeline.apply(change),
         }
-        if !self.is_route_known() {
-            self.route = Route::Photos;
+        if self.libraries.is_empty() || !self.is_route_known() {
+            let was_album = matches!(self.route, Route::Album(_));
+            self.route = if was_album && !self.libraries.is_empty() {
+                Route::Albums
+            } else {
+                Route::Photos
+            };
         }
         self.refresh(tx);
     }
@@ -220,6 +237,7 @@ impl State {
         } else {
             Vec::new()
         };
+        self.covers = self.find_covers(&online);
         self.selection.keep_shown(&self.shown);
         if let Some(viewer) = &self.viewer
             && self.position(viewer.item).is_none()
@@ -229,38 +247,63 @@ impl State {
         self.arrange(held, tx);
     }
 
-    fn arrange(&mut self, held: Option<(ItemId, f64)>, tx: &mut Tx) {
+    fn find_covers(&self, online: &HashSet<LibraryId>) -> HashMap<AlbumId, Item> {
+        if self.route != Route::Albums {
+            return HashMap::new();
+        }
+        let cover_of = |album: &Album| {
+            let members: HashSet<_> = album.items.iter().copied().collect();
+            let mut items = self.timeline.items().iter();
+            items.find(|item| online.contains(&item.library) && members.contains(&item.id))
+        };
+        self.albums
+            .iter()
+            .filter_map(|album| Some((album.id, cover_of(album)?.clone())))
+            .collect()
+    }
+
+    fn arrange(&mut self, held: Option<Held>, tx: &mut Tx) {
         let width = shell::photos_width(self);
         let layout = Layout::new(&self.shown, width, self.preferences.row_height());
         self.layout = Rc::new(layout);
-        let content = f64::from(photos::heading_height(self) + MARGIN) + self.layout.height;
+        self.heading = photos::heading_height(self);
+        let content = f64::from(self.heading + MARGIN) + self.layout.height;
         self.scroll
             .arrange(&self.layout, content - f64::from(self.window.1));
-        if let Some((item, below)) = held
-            && let Some(row) = self
-                .position(item)
-                .and_then(|index| self.layout.row_of(index))
-                .and_then(|index| self.layout.rows.get(index))
-        {
-            let top = f64::from(photos::heading_height(self)) + row.top + below;
-            self.scroll.jump(top, tx);
+        if let Some(held) = held {
+            let index = self.position(held.item).unwrap_or_else(|| {
+                self.shown
+                    .partition_point(|item| item.taken > held.taken)
+                    .min(self.shown.len().saturating_sub(1))
+            });
+            if let Some(row) = self.row_of(index) {
+                let top = f64::from(self.heading) + row.top + held.below;
+                self.scroll.jump(top, tx);
+            }
         }
         tx.instant();
     }
 
-    fn held_item(&self) -> Option<(ItemId, f64)> {
-        let into = self.scroll.offset() - f64::from(photos::heading_height(self));
+    fn row_of(&self, index: usize) -> Option<&Row> {
+        self.layout.rows.get(self.layout.row_of(index)?)
+    }
+
+    fn held_item(&self) -> Option<Held> {
+        let into = self.scroll.offset() - f64::from(self.heading);
         if into <= 0.0 {
             return None;
         }
         let index = self.layout.first_item_at(into)?;
-        let row = self.layout.rows.get(self.layout.row_of(index)?)?;
         let item = self.shown.get(index)?;
-        Some((item.id, into - row.top))
+        Some(Held {
+            item: item.id,
+            taken: item.taken,
+            below: into - self.row_of(index)?.top,
+        })
     }
 
     pub(crate) fn first_in_view(&self) -> Option<&Item> {
-        let into = self.scroll.offset() - f64::from(photos::heading_height(self));
+        let into = self.scroll.offset() - f64::from(self.heading);
         self.shown.get(self.layout.first_item_at(into.max(0.0))?)
     }
 

@@ -250,6 +250,114 @@ fn the_scrubber_jumps_through_the_years() {
 }
 
 #[test]
+fn the_end_of_the_timeline_is_left_with_one_step() {
+    let mut bench = usual(400, 2);
+    bench.rt.update(|state, tx| state.scroll.jump(1.0e6, tx));
+    bench.settle();
+    let end = bench.rt.state.scroll.offset();
+    bench.rt.update(|_, tx| tx.focus("scrubber", false));
+    bench.settle();
+    for _ in 0..5 {
+        bench.press(Key::Right);
+    }
+    bench.press(Key::Left);
+
+    assert!(bench.rt.state.scroll.offset() < end);
+}
+
+#[test]
+fn the_marker_keeps_up_when_photos_arrive() {
+    let mut bench = usual(3000, 7);
+    bench.rt.update(|state, tx| state.scroll.jump(9000.0, tx));
+    bench.settle();
+    let before = bench.rt.state.scroll.marker.get()[1];
+
+    bench.tell(Event::Items(Change {
+        upserted: (5000..9000).map(|id| photo(id, 1, 500)).collect(),
+        removed: Vec::new(),
+    }));
+    assert!(bench.rt.state.scroll.marker.get()[1] < before / 1.2);
+}
+
+#[test]
+fn an_unplugged_drive_leaves_the_others_where_they_are() {
+    let mut items = photos(2000, 7);
+    items.extend((3000..4000).map(|id| photo(id, 2, (id - 3000) / 5)));
+    let mut bench = Bench::new(
+        SIZE,
+        true,
+        Snapshot {
+            libraries: vec![library(1, Presence::Online), library(2, Presence::Online)],
+            ..snapshot(items)
+        },
+    );
+    bench.rt.update(|state, tx| state.scroll.jump(9000.0, tx));
+    bench.settle();
+    let before = bench.rt.state.first_in_view().unwrap().taken.0;
+
+    bench.tell(Event::Libraries(vec![
+        library(1, Presence::Online),
+        library(2, Presence::Offline),
+    ]));
+    let after = bench.rt.state.first_in_view().unwrap().taken.0;
+    assert!(
+        (after - before).abs() <= 2 * 86_400,
+        "{}",
+        (after - before) / 86_400
+    );
+}
+
+#[test]
+fn a_deleted_album_leads_back_to_the_others() {
+    let mut bench = usual(9, 3);
+    bench.click("go-albums");
+    bench.click("album-1");
+    bench.tell(Event::Albums(vec![album(2, &[])]));
+
+    assert_eq!(bench.rt.state.route, Route::Albums);
+}
+
+#[test]
+fn the_first_folder_after_the_last_one_shows_its_photos() {
+    let mut bench = usual(9, 3);
+    bench.click("go-settings");
+    bench.tell(Event::Libraries(Vec::new()));
+    bench.tell(Event::Libraries(vec![library(3, Presence::Online)]));
+
+    assert_eq!(bench.rt.state.route, Route::Photos);
+}
+
+#[test]
+fn a_library_is_highlighted_with_its_progress() {
+    let mut importing = snapshot(photos(3, 3));
+    importing.libraries[0].progress = Some(Progress {
+        done: 120,
+        total: 480,
+    });
+    let bench = Bench::new(SIZE, true, importing);
+    let entry = bench.element("go-library-1").unwrap().rect;
+    let mut elements = bench.rt.elements().into_iter();
+    let progress = elements
+        .find(|element| element.text.as_deref() == Some("120 of 480"))
+        .unwrap()
+        .rect;
+
+    assert!(progress[1] + progress[3] <= entry[1] + entry[3]);
+}
+
+#[test]
+fn arrow_keys_reach_photos_out_of_view() {
+    let mut bench = usual(3000, 7);
+    for _ in 0..60 {
+        bench.press(Key::Down);
+    }
+    let elements = bench.rt.elements();
+    let focused = elements.iter().find(|element| element.focused).unwrap();
+    assert!(focused.rect[1] >= 0.0 && focused.rect[1] + focused.rect[3] <= SIZE.1);
+    assert!(bench.rt.state.scroll.offset() > 1000.0);
+}
+
+#[test]
 fn arrow_keys_walk_through_the_grid() {
     let mut bench = usual(40, 40);
     bench.press(Key::Down);

@@ -31,15 +31,10 @@ pub(crate) fn view(scene: &Scene) -> El {
         .last()
         .unwrap_or(1);
     let cover = (inner - GAP * float(columns - 1)) / float(columns);
-    let online = s.online();
-    let covers = s.albums.iter().map(|album| {
-        let first = s
-            .timeline
-            .items()
-            .iter()
-            .find(|item| online.contains(&item.library) && album.items.contains(&item.id));
-        card(s, p, album, first, cover)
-    });
+    let covers = s
+        .albums
+        .iter()
+        .map(|album| card(s, p, album, s.covers.get(&album.id), cover));
     col()
         .key("albums")
         .size(*width, *height)
