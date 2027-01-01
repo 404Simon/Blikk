@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+folder=$(realpath "$1")
+seconds=2
+most_processor=5
+declare -A most_memory=([blikk]=48 [blikk-desktop]=256)
+declare -A before=()
+declare -A busy=()
+ticks_per_second=$(getconf CLK_TCK)
+
+while sleep "$seconds"; do
+    for process in $(pgrep -f "^$folder/" || true); do
+        name=$(basename "$(readlink "/proc/$process/exe")") || continue
+        [[ $(tr '\0' ' ' <"/proc/$process/cmdline") == *" worker "* ]] && name=worker
+        read -ra stat < <(sed 's/.*) //' "/proc/$process/stat") || continue
+        memory=$(awk '/^RssAnon/ { print int($2 / 1024) }' "/proc/$process/status") || continue
+        ticks=$((stat[11] + stat[12]))
+        processor=$(((ticks - ${before[$process]:-$ticks}) * 100 / ticks_per_second / seconds))
+        before[$process]=$ticks
+        busy[$process]=$((processor > most_processor ? ${busy[$process]:-0} + seconds : 0))
+        remark=
+        ((busy[$process] >= 10)) && remark+=" busy for ${busy[$process]} s"
+        ((memory > ${most_memory[$name]:-1024})) && remark+=" over ${most_memory[$name]:-1024} MB"
+        if [[ -n $remark ]] || ((processor > most_processor)); then
+            printf 'usage: %-13s %4d%% %5d MB%s\n' "$name" "$processor" "$memory" "$remark"
+        fi
+    done
+done

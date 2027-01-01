@@ -264,6 +264,7 @@ impl Keeper {
         Ok(true)
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(files = jobs.len()))]
     fn inspect(&self, root: &Path, jobs: Vec<Job>) -> Result<(), Error> {
         let tasks = jobs.iter().map(|job| Task::Inspect(root.join(&job.path)));
         let outcomes = self.hub.pool.run_all(tasks);
@@ -289,6 +290,7 @@ impl Keeper {
         self.hub.inspected(&results)
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(files = jobs.len()))]
     fn draw(&self, root: &Path, jobs: Vec<Job>) -> Result<(), Error> {
         let tasks = jobs.iter().map(|job| Task::Draw {
             file: root.join(&job.path),

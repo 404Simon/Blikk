@@ -144,6 +144,7 @@ impl Hub {
         frames
     }
 
+    #[tracing::instrument(level = "debug", skip_all)]
     pub(crate) fn answer(hub: &Arc<Self>, request: Request) -> Result<Response, Error> {
         match request {
             Request::AddLibrary { name, folder } => {

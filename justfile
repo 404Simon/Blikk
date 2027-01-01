@@ -1,6 +1,13 @@
 default:
     @just --list
 
+dev:
+    scripts/dev
+
+profile program *arguments:
+    cargo build --workspace --profile profiling
+    samply record target/profiling/{{ program }} {{ arguments }}
+
 [parallel]
 check: format lint test dependencies
 

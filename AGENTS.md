@@ -17,6 +17,13 @@ A photo and video viewer for Linux desktops. A service indexes libraries, the ap
 - The app never reads the index or scans a folder.
 - Until 1.0.0, a schema change edits the one migration in `crates/library/migrations`. From 1.0.0 on, it is a new file, and released ones never change.
 
+## Performance
+
+- `just dev` runs the app and the service on their own data in `target/dev-home`. It logs how long the service needs for each step, and Rune warns about slow frames and about redrawing at rest.
+- While it runs, `scripts/watch-usage` prints every process that uses the processor or too much memory. `busy for … s` without an import running is a bug.
+- `just profile blikk daemon` and `just profile blikk-desktop` record a release build with samply.
+- Tests in `budget.rs` fail when the idle service uses processor time or too much memory.
+
 ## Checks
 
 Run `just check` before every commit. CI runs the same commands.

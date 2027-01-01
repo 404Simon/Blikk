@@ -89,6 +89,11 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = false
+
 [profile.release]
 lto = "thin"
 strip = true
