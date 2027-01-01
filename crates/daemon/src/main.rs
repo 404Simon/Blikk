@@ -52,7 +52,8 @@ fn serve() -> Result<(), Box<dyn Error>> {
     let drives = Drives::connect()
         .inspect_err(|error| tracing::warn!("new drives go unnoticed: {error}"))
         .ok();
-    let hub = Arc::new(Hub::open(paths, Pool::start()?, drives)?);
+    let pool = Pool::start(&paths.cache)?;
+    let hub = Arc::new(Hub::open(paths, pool, drives)?);
     volumes::watch(&hub)?;
     Hub::keep_libraries(&hub)?;
     drives::watch(&hub);
