@@ -323,7 +323,7 @@ fn is_hidden(path: &Path) -> bool {
         .any(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
-fn is_empty(folder: &Path) -> bool {
+pub(crate) fn is_empty(folder: &Path) -> bool {
     folder
         .read_dir()
         .is_ok_and(|mut entries| entries.next().is_none())

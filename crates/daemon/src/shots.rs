@@ -1,20 +1,17 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::{Shot, ShotId, ShotKind, ShotState};
 use blikk_core::item::LocalTime;
 use blikk_import::source::SourceFile;
 use blikk_library::class::Class;
-use blikk_library::imports::Original;
+use blikk_library::imports::{Fingerprints, Imported, Original};
 use blikk_library::reconcile::Known;
 
 const SECOND: u64 = 1_000_000_000;
 const CLOCK_STEP: u64 = 2 * SECOND;
-const ZONE_STEP: u64 = 15 * 60 * SECOND;
-const WIDEST_ZONES: u64 = 26 * 60 * 60 * SECOND;
 
 pub(crate) struct Shots {
     files: Vec<Vec<SourceFile>>,
@@ -59,13 +56,7 @@ impl Shots {
         self.ids.get(file).copied()
     }
 
-    pub(crate) fn suspects(
-        &self,
-        library: &[Known],
-        imported: &[Original],
-        fingerprints: &HashMap<u64, HashSet<Fingerprint>>,
-    ) -> Vec<SourceFile> {
-        let seen = Seen::new(library, imported);
+    pub(crate) fn suspects(&self, seen: &Seen, fingerprints: &Fingerprints) -> Vec<SourceFile> {
         self.files
             .iter()
             .flatten()
@@ -74,8 +65,7 @@ impl Shots {
             .collect()
     }
 
-    pub(crate) fn compare(&self, library: &[Known], imported: &[Original]) -> Vec<Shot> {
-        let seen = Seen::new(library, imported);
+    pub(crate) fn compare(&self, seen: &Seen) -> Vec<Shot> {
         (0..)
             .zip(&self.files)
             .map(|(index, files)| Shot {
@@ -120,45 +110,58 @@ fn kind(files: &[SourceFile]) -> ShotKind {
     }
 }
 
-struct Seen<'a> {
-    in_library: HashMap<(OsString, u64), Vec<i64>>,
-    imported: HashMap<&'a Path, &'a Original>,
+pub(crate) struct Seen<'a> {
+    in_library: HashMap<(OsString, u64), Vec<&'a Known>>,
+    imported: HashMap<&'a Path, &'a Imported>,
+    is_there: &'a dyn Fn(&Known) -> bool,
 }
 
 impl<'a> Seen<'a> {
-    fn new(library: &[Known], imported: &'a [Original]) -> Self {
+    pub(crate) fn new(
+        library: &'a [Known],
+        imported: &'a [Imported],
+        is_there: &'a dyn Fn(&Known) -> bool,
+    ) -> Self {
         let mut in_library = HashMap::<_, Vec<_>>::new();
         for known in library {
             in_library
                 .entry((name(&known.path), known.stamp.bytes))
                 .or_default()
-                .push(known.stamp.modified);
+                .push(known);
         }
         let imported = imported
             .iter()
-            .map(|original| (original.path.as_path(), original))
+            .map(|imported| (imported.original.path.as_path(), imported))
             .collect();
         Self {
             in_library,
             imported,
+            is_there,
         }
     }
 
     fn has(&self, file: &SourceFile) -> bool {
         let modified = file.modified.and_then(nanoseconds);
-        let was_imported = self.imported.get(file.path.as_path()).is_some_and(|known| {
-            let is_same_time = match (known.modified, modified) {
-                (Some(one), Some(other)) => is_same_moment(one, other),
-                (None, None) => true,
-                _ => false,
-            };
-            known.bytes == file.bytes && is_same_time
-        });
-        was_imported
+        let imported = self.imported.get(file.path.as_path());
+        let imported = imported.is_some_and(
+            |Imported {
+                 original,
+                 file: copy,
+             }| {
+                let is_same_time = match (original.modified, modified) {
+                    (Some(one), Some(other)) => is_same_moment(one, other),
+                    (None, None) => true,
+                    _ => false,
+                };
+                original.bytes == file.bytes && is_same_time && (self.is_there)(copy)
+            },
+        );
+        imported
             || modified.is_some_and(|modified| {
-                self.in_library
-                    .get(&(name(&file.path), file.bytes))
-                    .is_some_and(|times| times.iter().any(|time| is_same_moment(*time, modified)))
+                let alike = self.in_library.get(&(name(&file.path), file.bytes));
+                alike.into_iter().flatten().any(|known| {
+                    is_same_moment(known.stamp.modified, modified) && (self.is_there)(known)
+                })
             })
     }
 }
@@ -167,10 +170,8 @@ fn name(path: &Path) -> OsString {
     path.file_name().unwrap_or_default().to_ascii_lowercase()
 }
 
-fn is_same_moment(one: i64, other: i64) -> bool {
-    let distance = one.abs_diff(other);
-    let beside_zone = distance % ZONE_STEP;
-    distance <= WIDEST_ZONES && beside_zone.min(ZONE_STEP - beside_zone) <= CLOCK_STEP
+const fn is_same_moment(one: i64, other: i64) -> bool {
+    one.abs_diff(other) <= CLOCK_STEP
 }
 
 pub(crate) fn nanoseconds(time: SystemTime) -> Option<i64> {
@@ -223,8 +224,9 @@ mod tests {
         }
     }
 
-    fn states(files: &[SourceFile], library: &[Known], imported: &[Original]) -> Vec<ShotState> {
-        let shots = Shots::group(files.to_vec()).compare(library, imported);
+    fn states(files: &[SourceFile], library: &[Known], imported: &[Imported]) -> Vec<ShotState> {
+        let seen = Seen::new(library, imported, &|_| true);
+        let shots = Shots::group(files.to_vec()).compare(&seen);
         shots.into_iter().map(|shot| shot.state).collect()
     }
 
@@ -243,7 +245,7 @@ mod tests {
         assert_eq!(lead.path, Path::new("DCIM/IMG_1.heic"));
         assert_eq!(shots.find(Path::new("DCIM/IMG_2.MP4")), Some(ShotId(1)));
         assert_eq!(shots.find(Path::new("DCIM/IMG_1.DNG")), Some(ShotId(0)));
-        let shots = shots.compare(&[], &[]);
+        let shots = shots.compare(&Seen::new(&[], &[], &|_| true));
         let seen: Vec<_> = shots.iter().map(|shot| (shot.kind, shot.bytes)).collect();
         assert_eq!(
             seen,
@@ -256,11 +258,11 @@ mod tests {
     }
 
     #[test]
-    fn a_photo_in_the_library_is_known_whatever_its_folder_or_time_zone() {
+    fn a_photo_in_the_library_is_known_whatever_its_folder() {
         let card = [file("DCIM/IMG_1.JPG", 5, 100 * HOUR)];
         let at = |seconds| [known("2024/trip/img_1.jpg", 5, seconds)];
 
-        for seconds in [360_000, 360_001, 367_200, 356_400, 379_800] {
+        for seconds in [359_998, 360_000, 360_001] {
             assert_eq!(states(&card, &at(seconds), &[]), [ShotState::Known]);
         }
     }
@@ -269,7 +271,7 @@ mod tests {
     fn another_photo_with_the_same_name_and_size_is_new() {
         let card = [file("DCIM/DSC_1.NEF", 5, 100 * HOUR)];
 
-        for seconds in [360_200, 9_000_000] {
+        for seconds in [360_200, 360_900, 363_600, 9_000_000] {
             let library = [known("2020/DSC_1.NEF", 5, seconds)];
             assert_eq!(states(&card, &library, &[]), [ShotState::New]);
         }
@@ -284,18 +286,32 @@ mod tests {
     }
 
     #[test]
-    fn a_photo_that_was_imported_before_is_known_even_if_it_was_removed() {
+    fn a_photo_that_was_imported_before_is_known_by_its_copy() {
         let card = [file("DCIM/IMG_1.JPG", 5, 9)];
-
-        assert_eq!(
-            states(&card, &[], &[original(&card[0])]),
-            [ShotState::Known]
-        );
-        let reused = Original {
-            bytes: 6,
-            ..original(&card[0])
+        let imported = |bytes| Imported {
+            original: Original {
+                bytes,
+                ..original(&card[0])
+            },
+            file: known("2024/IMG_1 (2).JPG", 5, 9),
         };
-        assert_eq!(states(&card, &[], &[reused]), [ShotState::New]);
+
+        assert_eq!(states(&card, &[], &[imported(5)]), [ShotState::Known]);
+        assert_eq!(states(&card, &[], &[imported(6)]), [ShotState::New]);
+    }
+
+    #[test]
+    fn a_photo_is_new_when_its_copy_is_gone_from_the_disk() {
+        let card = [file("DCIM/IMG_1.JPG", 5, 9)];
+        let library = [known("IMG_1.JPG", 5, 9)];
+        let imported = [Imported {
+            original: original(&card[0]),
+            file: known("IMG_1.JPG", 5, 9),
+        }];
+        let seen = Seen::new(&library, &imported, &|_| false);
+
+        let shots = Shots::group(card.to_vec()).compare(&seen);
+        assert_eq!(shots[0].state, ShotState::New);
     }
 
     proptest! {
@@ -307,7 +323,7 @@ mod tests {
             let shots = Shots::group(files.clone());
 
             let mut grouped = Vec::new();
-            for shot in shots.compare(&[], &[]) {
+            for shot in shots.compare(&Seen::new(&[], &[], &|_| true)) {
                 let files = shots.files(shot.id).unwrap();
                 let extensions: BTreeSet<_> = files
                     .iter()

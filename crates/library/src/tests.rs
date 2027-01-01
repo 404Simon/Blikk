@@ -245,13 +245,14 @@ fn a_finished_import_is_the_same_before_and_after_a_scan() {
             bytes: 5,
             modified: None,
         };
+        let copy = (original.clone(), PathBuf::from("day/IMG_1.HEIC"));
 
         if is_scanned_first {
             bench.update();
         }
         let change = bench
             .store
-            .finish_import(&import, &queued, slice::from_ref(&original), &found)
+            .finish_import(&import, &queued, slice::from_ref(&copy), &found)
             .unwrap();
         bench.timeline.apply(change);
         bench.update();
@@ -259,9 +260,23 @@ fn a_finished_import_is_the_same_before_and_after_a_scan() {
         let item = bench.only();
         assert_eq!(item.kind, Kind::Live);
         assert_eq!(bench.store.albums().unwrap()[0].items, [item.id]);
-        assert_eq!(bench.store.imported(&import).unwrap(), [original]);
+        let imported = bench.store.imported(&import).unwrap();
+        assert_eq!(imported[0].original, original);
+        assert_eq!(imported[0].file.path, copy.1);
         assert_eq!(bench.store.next_in_queue(&import).unwrap(), None);
         assert_eq!(bench.files().len(), 2);
+
+        fs::rename(
+            bench.pictures().join("day/IMG_1.HEIC"),
+            bench.pictures().join("lake.HEIC"),
+        )
+        .unwrap();
+        bench.update();
+        let imported = bench.store.imported(&import).unwrap();
+        assert_eq!(imported[0].file.path, Path::new("lake.HEIC"));
+        fs::remove_file(bench.pictures().join("lake.HEIC")).unwrap();
+        bench.update();
+        assert_eq!(bench.store.imported(&import).unwrap(), []);
     }
 }
 

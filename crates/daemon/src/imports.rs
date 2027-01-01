@@ -18,7 +18,8 @@ use blikk_core::protocol::{Copy, Event};
 use blikk_import::process::{self, Address, Failure, Opening, Remote};
 use blikk_import::shelf::Placing;
 use blikk_import::source::SourceFile;
-use blikk_library::imports::{self, Queued};
+use blikk_library::imports::{self, Imported, Queued};
+use blikk_library::reconcile::Known;
 use blikk_library::scan::scan;
 use blikk_library::scope::Scopes;
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -29,8 +30,9 @@ use sha2::{Digest, Sha256};
 use crate::cache;
 use crate::drives;
 use crate::hub::{Error, Hub, State, named};
+use crate::keeper::is_empty;
 use crate::launcher::helper;
-use crate::shots::{Shots, original};
+use crate::shots::{Seen, Shots, original};
 use crate::worker::{Outcome, Task};
 
 const GRACE: Duration = Duration::from_secs(2);
@@ -174,6 +176,11 @@ impl Session {
         End::Broken(format!("{} was disconnected", self.source.name))
     }
 
+    fn has(&self, file: &Known) -> bool {
+        fs::symlink_metadata(self.root.join(&file.path))
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.stamp.bytes)
+    }
+
     fn folder(&self, hub: &Hub) -> Result<PathBuf, End> {
         let drives = hub.drives.as_ref().ok_or(drives::Error::Gone)?;
         match &self.import.device {
@@ -218,15 +225,10 @@ impl Session {
         shots: &Shots,
         importer: &mut Importer,
     ) -> Result<(), End> {
-        let library = self.import.library;
-        let (suspects, known) = {
-            let store = &hub.state().store;
-            let fingerprints = store.fingerprints(library)?;
-            let files = store.known(library, &Scopes::everything())?;
-            let before = store.imported(&self.import)?;
-            let suspects = shots.suspects(&files, &before, &fingerprints);
-            (suspects, fingerprints)
-        };
+        let (known, before) = hub.copies(&self.import)?;
+        let fingerprints = hub.state().store.fingerprints(self.import.library)?;
+        let is_there = |file: &Known| self.has(file);
+        let suspects = shots.suspects(&Seen::new(&known, &before, &is_there), &fingerprints);
         let total = u64::try_from(suspects.len()).unwrap_or(u64::MAX);
         if total == 0 {
             return Ok(());
@@ -242,11 +244,10 @@ impl Session {
         let recognised: Vec<_> = suspects
             .iter()
             .zip(found)
-            .filter(|(file, found)| {
-                let known = known.get(&file.bytes);
-                found.is_some_and(|found| known.is_some_and(|known| known.contains(&found)))
+            .filter_map(|(file, found)| {
+                let known = fingerprints.get(&file.bytes)?.get(&found?)?;
+                is_there(known).then(|| (original(file), known.path.clone()))
             })
-            .map(|(file, _)| original(file))
             .collect();
         Ok(hub.state().store.remember(&self.import, &recognised)?)
     }
@@ -410,6 +411,9 @@ impl Hub {
         library: LibraryId,
     ) -> Result<(), Error> {
         let root = hub.locate(library)?;
+        if is_empty(&root) && !hub.known(library, &Scopes::everything())?.is_empty() {
+            return Err(Error::LibraryEmpty);
+        }
         let mut state = hub.state();
         let source = state.source(&device).ok_or(drives::Error::Gone)?;
         let import = imports::Import { library, device };
@@ -468,12 +472,17 @@ impl Hub {
         }
     }
 
+    fn copies(&self, import: &imports::Import) -> Result<(Vec<Known>, Vec<Imported>), Error> {
+        let store = &self.state().store;
+        let known = store.known(import.library, &Scopes::everything())?;
+        Ok((known, store.imported(import)?))
+    }
+
     fn show_shots(&self, session: &Arc<Session>, shots: &Shots) -> Result<(), Error> {
+        let (known, before) = self.copies(&session.import)?;
+        let is_there = |file: &Known| session.has(file);
+        let compared = shots.compare(&Seen::new(&known, &before, &is_there));
         let mut state = self.state();
-        let library = session.import.library;
-        let known = state.store.known(library, &Scopes::everything())?;
-        let imported = state.store.imported(&session.import)?;
-        let compared = shots.compare(&known, &imported);
         let mut left_over = 0;
         for queued in state.store.queue(&session.import)? {
             if shots.find(&queued.path).is_some() {
@@ -545,11 +554,20 @@ impl Hub {
             scopes.add(place.clone());
         }
         let added = scan(&session.root, &scopes)?.found;
-        let originals: Vec<_> = files.iter().map(original).collect();
+        let is_added = |place: &PathBuf| added.iter().any(|found| found.path == *place);
+        if let Some(lost) = places.iter().find(|place| !is_added(place)) {
+            let reason = format!("{} disappeared from the library", lost.display());
+            return Err(End::Broken(reason));
+        }
+        let copies: Vec<_> = files
+            .iter()
+            .map(original)
+            .zip(places.iter().cloned())
+            .collect();
         let mut state = self.state();
         let change = state
             .store
-            .finish_import(&session.import, queued, &originals, &added)?;
+            .finish_import(&session.import, queued, &copies, &added)?;
         state.show(change)?;
         state.refresh_albums()?;
         let touched = places.iter().map(|place| session.root.join(place));

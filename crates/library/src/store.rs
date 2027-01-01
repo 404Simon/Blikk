@@ -150,11 +150,7 @@ impl Store {
         for scope in scopes.iter() {
             let (start, end) = contents(scope);
             let known = query.query_map(params![library.0, bytes(scope), start, end], |row| {
-                Ok(Known {
-                    id: ItemId(row.get(0)?),
-                    path: path(row.get(1)?),
-                    stamp: stamp(row, 2)?,
-                })
+                known(row, 0)
             })?;
             for known in known {
                 all.push(known?);
@@ -461,6 +457,14 @@ pub const fn version(stamp: &Stamp) -> u32 {
             .wrapping_mul(0xff51_afd7_ed55_8ccd);
     let [low @ .., _, _, _, _] = (mixed ^ (mixed >> 32)).to_le_bytes();
     u32::from_le_bytes(low)
+}
+
+pub(crate) fn known(row: &Row, first: usize) -> rusqlite::Result<Known> {
+    Ok(Known {
+        id: ItemId(row.get(first)?),
+        path: path(row.get(first + 1)?),
+        stamp: stamp(row, first + 2)?,
+    })
 }
 
 pub(crate) fn add_file(transaction: &Transaction, library: LibraryId, found: &Found) -> Result<()> {

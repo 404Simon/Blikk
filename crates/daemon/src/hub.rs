@@ -45,6 +45,8 @@ pub(crate) enum Error {
     Offline,
     #[error("connect the drive of this library first")]
     LibraryOffline,
+    #[error("the folder of this library is empty, connect the drive its photos are on")]
+    LibraryEmpty,
     #[error("wait until the import from {0} is finished")]
     Importing(String),
     #[error("there is no open import")]

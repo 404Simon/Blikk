@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use blikk_core::fingerprint::Fingerprint;
@@ -7,8 +7,8 @@ use blikk_core::item::{AlbumId, LibraryId};
 use blikk_core::timeline::Change;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use crate::reconcile::Found;
-use crate::store::{Result, Store, add_file, bytes, finish, path, stem, visible};
+use crate::reconcile::{Found, Known};
+use crate::store::{Result, Store, add_file, bytes, finish, known, path, stem, visible};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Import {
@@ -22,6 +22,14 @@ pub struct Original {
     pub bytes: u64,
     pub modified: Option<i64>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Imported {
+    pub original: Original,
+    pub file: Known,
+}
+
+pub type Fingerprints = HashMap<u64, HashMap<Fingerprint, Known>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
@@ -43,23 +51,23 @@ fn queued(row: &Row) -> rusqlite::Result<Queued> {
 fn remember(
     transaction: &Transaction,
     import: &Import,
-    originals: &[Original],
+    original: &Original,
+    file: &Path,
 ) -> rusqlite::Result<()> {
-    let device = import.device.to_string();
-    for original in originals {
-        transaction
-            .prepare_cached(
-                "INSERT OR REPLACE INTO imported (library, device, path, bytes, modified)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?
-            .execute(params![
-                import.library.0,
-                device,
-                bytes(&original.path),
-                original.bytes.cast_signed(),
-                original.modified
-            ])?;
-    }
+    transaction
+        .prepare_cached(
+            "INSERT OR REPLACE INTO imported (library, device, path, bytes, modified, file)
+                 VALUES (?1, ?2, ?3, ?4, ?5,
+                     (SELECT id FROM files WHERE library = ?1 AND path = ?6))",
+        )?
+        .execute(params![
+            import.library.0,
+            import.device.to_string(),
+            bytes(&original.path),
+            original.bytes.cast_signed(),
+            original.modified,
+            bytes(file)
+        ])?;
     Ok(())
 }
 
@@ -70,37 +78,41 @@ fn dequeue(connection: &Connection, queued: &Queued) -> rusqlite::Result<usize> 
 }
 
 impl Store {
-    pub fn imported(&self, import: &Import) -> Result<Vec<Original>> {
+    pub fn imported(&self, import: &Import) -> Result<Vec<Imported>> {
         let mut query = self.connection.prepare_cached(
-            "SELECT path, bytes, modified FROM imported WHERE library = ?1 AND device = ?2",
+            "SELECT imported.path, imported.bytes, imported.modified,
+                 files.id, files.path, files.bytes, files.modified, files.inode
+             FROM imported JOIN files ON files.id = imported.file
+             WHERE imported.library = ?1 AND imported.device = ?2",
         )?;
         let originals = query.query_map(
             params![import.library.0, import.device.to_string()],
             |row| {
-                Ok(Original {
-                    path: path(row.get(0)?),
-                    bytes: row.get::<_, i64>(1)?.cast_unsigned(),
-                    modified: row.get(2)?,
+                Ok(Imported {
+                    original: Original {
+                        path: path(row.get(0)?),
+                        bytes: row.get::<_, i64>(1)?.cast_unsigned(),
+                        modified: row.get(2)?,
+                    },
+                    file: known(row, 3)?,
                 })
             },
         )?;
         Ok(originals.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn fingerprints(&self, library: LibraryId) -> Result<HashMap<u64, HashSet<Fingerprint>>> {
+    pub fn fingerprints(&self, library: LibraryId) -> Result<Fingerprints> {
         let mut query = self.connection.prepare_cached(
-            "SELECT bytes, fingerprint FROM files
+            "SELECT id, path, bytes, modified, inode, fingerprint FROM files
              WHERE library = ?1 AND fingerprint IS NOT NULL",
         )?;
-        let mut fingerprints = HashMap::<_, HashSet<_>>::new();
+        let mut fingerprints = Fingerprints::new();
         for file in query.query_map([library.0], |row| {
-            Ok((
-                row.get::<_, i64>(0)?.cast_unsigned(),
-                Fingerprint(row.get(1)?),
-            ))
+            Ok((known(row, 0)?, Fingerprint(row.get(5)?)))
         })? {
-            let (bytes, fingerprint) = file?;
-            fingerprints.entry(bytes).or_default().insert(fingerprint);
+            let (file, fingerprint) = file?;
+            let of_size = fingerprints.entry(file.stamp.bytes).or_default();
+            of_size.insert(fingerprint, file);
         }
         Ok(fingerprints)
     }
@@ -195,7 +207,7 @@ impl Store {
         &mut self,
         import: &Import,
         queued: &Queued,
-        originals: &[Original],
+        copies: &[(Original, PathBuf)],
         added: &[Found],
     ) -> Result<Change> {
         let transaction = self.connection.transaction()?;
@@ -218,14 +230,18 @@ impl Store {
                     bytes(&found.path)
                 ])?;
         }
-        remember(&transaction, import, originals)?;
+        for (original, file) in copies {
+            remember(&transaction, import, original, file)?;
+        }
         dequeue(&transaction, queued)?;
         finish(transaction, &groups, before)
     }
 
-    pub fn remember(&mut self, import: &Import, originals: &[Original]) -> Result<()> {
+    pub fn remember(&mut self, import: &Import, copies: &[(Original, PathBuf)]) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        remember(&transaction, import, originals)?;
+        for (original, file) in copies {
+            remember(&transaction, import, original, file)?;
+        }
         transaction.commit()?;
         Ok(())
     }

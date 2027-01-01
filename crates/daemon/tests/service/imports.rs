@@ -283,6 +283,37 @@ fn a_photo_is_recognised_whatever_its_folder_name_or_date_became() {
 }
 
 #[test]
+fn a_photo_that_left_the_library_is_missing_again() {
+    let mut desk = Desk::with_card(3);
+    desk.open();
+    desk.copy(Some("Norway"), None).unwrap();
+    desk.wait_for_copies(3);
+    desk.view.wait_for_thumbnails(3);
+
+    let norway = desk.bench.pictures().join("Norway");
+    fs::remove_file(norway.join("IMG_2.jpg")).unwrap();
+    desk.reopen();
+    let states: Vec<_> = desk.view.shots.iter().map(|shot| &shot.state).collect();
+    assert_eq!(
+        states,
+        [&ShotState::New, &ShotState::Known, &ShotState::Known]
+    );
+}
+
+#[test]
+fn nothing_is_imported_into_a_folder_that_lost_its_photos() {
+    let mut desk = Desk::with_card(1);
+    let pictures = desk.bench.pictures();
+    shoot(&pictures.join("IMG_5.jpg"), 5);
+    desk.view.wait_for_thumbnails(1);
+    fs::remove_file(pictures.join("IMG_5.jpg")).unwrap();
+
+    let refused = desk.view.ask(open(desk.library, "card"));
+    assert!(refused.unwrap_err().contains("is empty"));
+    assert!(desk.added().is_empty());
+}
+
+#[test]
 fn a_file_that_cannot_be_read_does_not_stop_the_others() {
     let mut desk = Desk::with_card(3);
     desk.open();
@@ -322,7 +353,7 @@ fn stopping_keeps_what_was_copied_and_forgets_the_rest() {
 
 #[test]
 fn an_import_goes_on_after_the_service_or_the_importer_was_killed() {
-    let mut desk = Desk::with_card(120);
+    let mut desk = Desk::with_card(250);
     desk.open();
     desk.copy(Some("Norway"), None).unwrap();
     for round in 0..6_u64 {
@@ -353,9 +384,9 @@ fn an_import_goes_on_after_the_service_or_the_importer_was_killed() {
             .is_some_and(|import| import.copied > 0 && import.copying.is_none())
     });
 
-    let expected = (0..120).map(|number| format!("Norway/IMG_{number}.jpg"));
+    let expected = (0..250).map(|number| format!("Norway/IMG_{number}.jpg"));
     assert_eq!(desk.added(), expected.collect());
-    for number in 0..120 {
+    for number in 0..250 {
         let name = format!("IMG_{number}.jpg");
         assert_eq!(
             fs::read(desk.bench.pictures().join("Norway").join(&name)).unwrap(),

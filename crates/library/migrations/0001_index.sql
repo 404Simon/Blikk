@@ -55,8 +55,11 @@ CREATE TABLE imported (
     path BLOB NOT NULL,
     bytes INTEGER NOT NULL,
     modified INTEGER,
+    file INTEGER NOT NULL REFERENCES files ON DELETE CASCADE,
     PRIMARY KEY (library, device, path)
 ) STRICT, WITHOUT ROWID;
+
+CREATE INDEX imported_by_file ON imported (file);
 
 CREATE TABLE import_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
