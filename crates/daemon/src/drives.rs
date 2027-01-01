@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ const BLOCK: &str = "org.freedesktop.UDisks2.Block";
 const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
 const FILESYSTEM: &str = "org.freedesktop.UDisks2.Filesystem";
 const QUIET: Duration = Duration::from_millis(200);
+const RETRY: Duration = Duration::from_secs(5);
 const DESKTOP_MOUNTS_WITHIN: Duration = Duration::from_secs(4);
 
 #[proxy(
@@ -107,8 +109,10 @@ pub(crate) fn watch(hub: &Arc<Hub>) {
     };
     let hub = Arc::clone(hub);
     thread::spawn(move || {
-        if let Err(error) = follow(&hub, &drives) {
-            tracing::warn!("new drives go unnoticed: {error}");
+        loop {
+            let Err(error) = follow(&hub, &drives);
+            tracing::warn!("drives were not followed for a moment: {error}");
+            thread::sleep(RETRY);
         }
     });
 }
@@ -128,7 +132,7 @@ fn listen(drives: &Drives) -> zbus::Result<Receiver<()>> {
     Ok(changes)
 }
 
-fn follow(hub: &Hub, drives: &Drives) -> Result<(), Box<dyn std::error::Error>> {
+fn follow(hub: &Hub, drives: &Drives) -> Result<Infallible, Box<dyn std::error::Error>> {
     let changes = listen(drives)?;
     let mut patience = Patience::default();
     loop {
@@ -149,7 +153,7 @@ fn follow(hub: &Hub, drives: &Drives) -> Result<(), Box<dyn std::error::Error>> 
         match change {
             Ok(()) => while changes.recv_timeout(QUIET).is_ok() {},
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(error @ RecvTimeoutError::Disconnected) => return Err(error.into()),
         }
     }
 }
