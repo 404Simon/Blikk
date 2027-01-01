@@ -1,0 +1,210 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use blikk_core::client::{Answer, Client, Listener};
+use blikk_core::item::{Album, Item, Library, LibraryId, Presence, Thumbnail};
+use blikk_core::paths::Paths;
+use blikk_core::protocol::{Event, Request, Response};
+use blikk_core::timeline::Timeline;
+use image::{Rgb, RgbImage};
+use tempfile::TempDir;
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+struct Forward(Sender<Option<Event>>);
+
+impl Listener for Forward {
+    fn on_event(&mut self, event: Event) {
+        drop(self.0.send(Some(event)));
+    }
+
+    fn on_lost(&mut self) {
+        drop(self.0.send(None));
+    }
+}
+
+pub(crate) struct View {
+    client: Client,
+    events: Receiver<Option<Event>>,
+    pub(crate) timeline: Timeline,
+    pub(crate) libraries: Vec<Library>,
+    pub(crate) albums: Vec<Album>,
+}
+
+impl View {
+    fn open(paths: &Paths) -> Self {
+        let (sender, events) = channel();
+        Self {
+            client: Client::connect(paths, Forward(sender)).unwrap(),
+            events,
+            timeline: Timeline::default(),
+            libraries: Vec::new(),
+            albums: Vec::new(),
+        }
+    }
+
+    pub(crate) fn ask(&self, request: Request) -> Answer {
+        let (sender, answer) = channel();
+        self.client
+            .send(request, move |answer| drop(sender.send(answer)));
+        answer
+            .recv_timeout(TIMEOUT)
+            .map_err(|error| error.to_string())?
+    }
+
+    pub(crate) fn wait_until(&mut self, what: &str, is_done: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !is_done(self) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self
+                .events
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("{what} did not happen: {:?}", self.timeline));
+            match event.expect("the service is running") {
+                Event::Snapshot(snapshot) => {
+                    self.timeline = Timeline::new(snapshot.items);
+                    self.libraries = snapshot.libraries;
+                    self.albums = snapshot.albums;
+                }
+                Event::Libraries(libraries) => self.libraries = libraries,
+                Event::Albums(albums) => self.albums = albums,
+                Event::Items(change) => self.timeline.apply(change),
+            }
+        }
+    }
+
+    pub(crate) fn wait_for_thumbnails(&mut self, count: usize) {
+        self.wait_until("drawing every thumbnail", |view| {
+            view.items().len() == count
+                && view
+                    .items()
+                    .iter()
+                    .all(|item| item.thumbnail != Thumbnail::Pending)
+                && view
+                    .libraries
+                    .iter()
+                    .all(|library| library.progress.is_none())
+        });
+    }
+
+    pub(crate) fn wait_for_presence(&mut self, presence: Presence) {
+        self.wait_until("connecting or disconnecting", |view| {
+            view.libraries
+                .iter()
+                .all(|library| library.presence == presence)
+        });
+    }
+
+    pub(crate) fn items(&self) -> &[Item] {
+        self.timeline.items()
+    }
+}
+
+pub(crate) struct Bench {
+    folder: TempDir,
+    pub(crate) paths: Paths,
+    service: Child,
+}
+
+impl Bench {
+    pub(crate) fn start() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("pictures")).unwrap();
+        let root = folder.path();
+        let paths = Paths {
+            data: root.join("data/blikk"),
+            cache: root.join("cache/blikk"),
+            runtime: root.join("runtime/blikk"),
+        };
+        let service = launch(root, &paths);
+        Self {
+            folder,
+            paths,
+            service,
+        }
+    }
+
+    pub(crate) fn kill_and_restart(&mut self) {
+        self.service.kill().unwrap();
+        self.service.wait().unwrap();
+        self.service = launch(self.folder.path(), &self.paths);
+    }
+
+    pub(crate) fn process(&self) -> u32 {
+        self.service.id()
+    }
+
+    pub(crate) fn view(&self) -> View {
+        View::open(&self.paths)
+    }
+
+    pub(crate) fn pictures(&self) -> PathBuf {
+        self.folder.path().join("pictures")
+    }
+
+    pub(crate) fn add_library(&self, view: &View) -> LibraryId {
+        let request = Request::AddLibrary {
+            name: "Pictures".to_owned(),
+            folder: self.pictures(),
+        };
+        let Response::LibraryAdded(library) = view.ask(request).unwrap() else {
+            panic!("the library was not added");
+        };
+        library
+    }
+
+    pub(crate) fn photo(&self, name: &str, shade: u8) -> PathBuf {
+        let path = self.pictures().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        RgbImage::from_pixel(64, 48, Rgb([shade, 90, 90]))
+            .save(&path)
+            .unwrap();
+        path
+    }
+
+    pub(crate) fn contents(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut contents = BTreeMap::new();
+        let mut folders = vec![self.pictures()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let bytes = fs::read(&path).unwrap();
+                    contents.insert(path, bytes);
+                }
+            }
+        }
+        contents
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        drop(self.service.kill());
+        drop(self.service.wait());
+    }
+}
+
+fn launch(root: &Path, paths: &Paths) -> Child {
+    let mut service = Command::new(env!("CARGO_BIN_EXE_blikk"))
+        .arg("daemon")
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("XDG_RUNTIME_DIR", root.join("runtime"))
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    while UnixStream::connect(paths.socket()).is_err() {
+        assert_eq!(service.try_wait().unwrap(), None, "the service stopped");
+        thread::sleep(Duration::from_millis(2));
+    }
+    service
+}

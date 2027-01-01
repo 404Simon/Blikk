@@ -54,20 +54,27 @@ wildcard_enum_match_arm = "deny"
 
 [workspace.dependencies]
 blikk-core = { path = "crates/core" }
+blikk-library = { path = "crates/library" }
+blikk-media = { path = "crates/media" }
+crossbeam-channel = "0.5"
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 jpeg-decoder = { version = "0.3", default-features = false }
+landlock = "0.4"
 libheif-rs = { version = "3.1", default-features = false, features = ["v1_17"] }
 jiff = "0.2"
 kamadak-exif = "0.6"
+notify = "9"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [profile.dev]
 debug = "line-tables-only"

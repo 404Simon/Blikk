@@ -1,0 +1,392 @@
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use blikk_core::item::{Album, Inspection, ItemId, Library, LibraryId, Place, Presence, Progress};
+use blikk_core::paths::Paths;
+use blikk_core::protocol::{Event, Frame, Opened, Request, Response, Snapshot};
+use blikk_core::timeline::{Change, Timeline};
+use blikk_library::class::Class;
+use blikk_library::reconcile::{Known, Plan};
+use blikk_library::scope::Scopes;
+use blikk_library::store::{self, Files, Job, Store, StoredLibrary, version};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
+
+use crate::keeper::{self, Signal};
+use crate::pool::Pool;
+use crate::volumes;
+use crate::worker::{Outcome, Task};
+
+const QUEUED_FRAMES: usize = 4096;
+const SHOWN_DIRECTLY: [&str; 7] = ["jpg", "jpeg", "jpe", "png", "webp", "gif", "bmp"];
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    #[error(transparent)]
+    Store(#[from] store::Error),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("this folder is already part of the library \"{0}\"")]
+    Overlaps(String),
+    #[error("give it a name first")]
+    NoName,
+    #[error("this photo is gone")]
+    Gone,
+    #[error("connect the drive to open this photo")]
+    Offline,
+    #[error("{0}")]
+    Unreadable(String),
+}
+
+pub(crate) struct Hub {
+    pub(crate) paths: Paths,
+    pub(crate) pool: Pool,
+    state: Mutex<State>,
+}
+
+struct State {
+    store: Store,
+    timeline: Timeline,
+    libraries: Vec<Library>,
+    albums: Vec<Album>,
+    keepers: HashMap<LibraryId, Sender<Signal>>,
+    listeners: Vec<Sender<Arc<Frame>>>,
+}
+
+impl Hub {
+    pub(crate) fn open(paths: Paths, pool: Pool) -> Result<Self, Error> {
+        let store = Store::open(&paths.index())?;
+        let state = State {
+            timeline: Timeline::new(store.items()?),
+            libraries: store.libraries()?.into_iter().map(library).collect(),
+            albums: store.albums()?,
+            keepers: HashMap::new(),
+            listeners: Vec::new(),
+            store,
+        };
+        Ok(Self {
+            paths,
+            pool,
+            state: Mutex::new(state),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn keep_libraries(hub: &Arc<Self>) -> Result<(), Error> {
+        let libraries = hub.state().store.libraries()?;
+        for library in libraries {
+            Self::keep(hub, library);
+        }
+        Ok(())
+    }
+
+    fn keep(hub: &Arc<Self>, library: StoredLibrary) {
+        let id = library.id;
+        let signals = keeper::start(Arc::clone(hub), library);
+        hub.state().keepers.insert(id, signals);
+    }
+
+    pub(crate) fn mounts_changed(&self) {
+        for keeper in self.state().keepers.values() {
+            drop(keeper.send(Signal::MountsChanged));
+        }
+    }
+
+    pub(crate) fn listen(&self) -> Receiver<Arc<Frame>> {
+        let (listener, frames) = bounded(QUEUED_FRAMES);
+        let mut state = self.state();
+        let snapshot = Snapshot {
+            libraries: state.libraries.clone(),
+            albums: state.albums.clone(),
+            items: state.timeline.items().to_vec(),
+        };
+        drop(listener.send(Arc::new(Frame::Event(Event::Snapshot(snapshot)))));
+        state.listeners.push(listener);
+        frames
+    }
+
+    pub(crate) fn answer(hub: &Arc<Self>, request: Request) -> Result<Response, Error> {
+        match request {
+            Request::AddLibrary { name, folder } => {
+                return Self::add_library(hub, &name, &folder).map(Response::LibraryAdded);
+            }
+            Request::RenameLibrary { library, name } => {
+                hub.state().store.rename_library(library, &named(&name)?)?;
+                hub.change_library(library, |library| library.name = name);
+            }
+            Request::ForgetLibrary(library) => hub.forget_library(library)?,
+            Request::CreateAlbum { name, items } => {
+                let name = named(&name)?;
+                let album = hub.change_albums(|store| store.create_album(&name, &items))?;
+                return Ok(Response::AlbumCreated(album));
+            }
+            Request::RenameAlbum { album, name } => {
+                let name = named(&name)?;
+                hub.change_albums(|store| store.rename_album(album, &name))?;
+            }
+            Request::DeleteAlbum(album) => hub.change_albums(|store| store.delete_album(album))?,
+            Request::AddToAlbum { album, items } => {
+                hub.change_albums(|store| store.add_to_album(album, &items))?;
+            }
+            Request::RemoveFromAlbum { album, items } => {
+                hub.change_albums(|store| store.remove_from_album(album, &items))?;
+            }
+            Request::Open(item) => return hub.open_item(item).map(Response::Opened),
+        }
+        Ok(Response::Done)
+    }
+
+    fn add_library(hub: &Arc<Self>, name: &str, folder: &Path) -> Result<LibraryId, Error> {
+        let name = named(name)?;
+        let place = volumes::place_of(folder)?;
+        let stored = {
+            let mut state = hub.state();
+            if let Some(other) = state
+                .libraries
+                .iter()
+                .find(|library| overlaps(&library.place, &place))
+            {
+                return Err(Error::Overlaps(other.name.clone()));
+            }
+            let id = state.store.add_library(&name, &place)?;
+            let stored = StoredLibrary { id, name, place };
+            state.libraries.push(library(stored.clone()));
+            state.tell_libraries();
+            stored
+        };
+        let id = stored.id;
+        Self::keep(hub, stored);
+        Ok(id)
+    }
+
+    fn forget_library(&self, library: LibraryId) -> Result<(), Error> {
+        let mut state = self.state();
+        if let Some(keeper) = state.keepers.remove(&library) {
+            drop(keeper.send(Signal::Stop));
+        }
+        let change = state.store.forget_library(library)?;
+        state.libraries.retain(|known| known.id != library);
+        state.tell_libraries();
+        state.show(change)?;
+        Ok(())
+    }
+
+    pub(crate) fn set_presence(&self, library: LibraryId, presence: Presence) {
+        self.change_library(library, |library| library.presence = presence);
+    }
+
+    pub(crate) fn set_progress(&self, library: LibraryId, progress: Option<Progress>) {
+        self.change_library(library, |library| library.progress = progress);
+    }
+
+    fn change_library(&self, id: LibraryId, change: impl FnOnce(&mut Library)) {
+        let mut state = self.state();
+        let Some(library) = state.libraries.iter_mut().find(|library| library.id == id) else {
+            return;
+        };
+        let before = library.clone();
+        change(library);
+        if *library != before {
+            state.tell_libraries();
+        }
+    }
+
+    fn change_albums<T>(
+        &self,
+        change: impl FnOnce(&mut Store) -> store::Result<T>,
+    ) -> Result<T, Error> {
+        let mut state = self.state();
+        let result = change(&mut state.store)?;
+        state.refresh_albums()?;
+        Ok(result)
+    }
+
+    pub(crate) fn known(&self, library: LibraryId, scopes: &Scopes) -> Result<Vec<Known>, Error> {
+        Ok(self.state().store.known(library, scopes)?)
+    }
+
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub(crate) fn apply(&self, library: LibraryId, plan: &Plan) -> Result<(), Error> {
+        self.change_items(|store| store.apply(library, plan))
+    }
+
+    pub(crate) fn inspected(&self, results: &[(Job, Inspection)]) -> Result<(), Error> {
+        self.change_items(|store| store.inspected(results))
+    }
+
+    pub(crate) fn drawn(&self, results: &[(Job, bool)]) -> Result<(), Error> {
+        self.change_items(|store| store.drawn(results))
+    }
+
+    pub(crate) fn to_inspect(&self, library: LibraryId, limit: u32) -> Result<Vec<Job>, Error> {
+        Ok(self.state().store.to_inspect(library, limit)?)
+    }
+
+    pub(crate) fn to_draw(&self, library: LibraryId, limit: u32) -> Result<Vec<Job>, Error> {
+        Ok(self.state().store.to_draw(library, limit)?)
+    }
+
+    pub(crate) fn unfinished(&self, library: LibraryId) -> Result<u64, Error> {
+        Ok(self.state().store.unfinished(library)?)
+    }
+
+    fn change_items(
+        &self,
+        change: impl FnOnce(&mut Store) -> store::Result<Change>,
+    ) -> Result<(), Error> {
+        let mut state = self.state();
+        let change = change(&mut state.store)?;
+        state.show(change)
+    }
+
+    fn open_item(&self, id: ItemId) -> Result<Opened, Error> {
+        let (files, place) = {
+            let state = self.state();
+            let files = state.store.files(id)?.ok_or(Error::Gone)?;
+            let library = state
+                .libraries
+                .iter()
+                .find(|library| library.id == files.library)
+                .ok_or(Error::Gone)?;
+            (files, library.place.clone())
+        };
+        let root = volumes::resolve(&place).ok_or(Error::Offline)?;
+        let file = root.join(&files.path);
+        Ok(Opened {
+            display: self.display(id, &files, &file)?,
+            motion: self.motion(id, &files, &root, &file)?,
+            bytes: files.stamp.bytes,
+            file,
+        })
+    }
+
+    fn display(&self, id: ItemId, files: &Files, file: &Path) -> Result<PathBuf, Error> {
+        let extension = file
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let is_shown_directly = SHOWN_DIRECTLY.contains(&extension.as_str());
+        if is_shown_directly || Class::of(file) == Some(Class::Video) {
+            return Ok(file.to_owned());
+        }
+        let target = self.cached("display", id, files, "jpg");
+        self.produce(target, |target| Task::Convert {
+            file: file.to_owned(),
+            target,
+        })
+    }
+
+    fn motion(
+        &self,
+        id: ItemId,
+        files: &Files,
+        root: &Path,
+        file: &Path,
+    ) -> Result<Option<PathBuf>, Error> {
+        if let Some(clip) = &files.clip {
+            return Ok(Some(root.join(clip)));
+        }
+        let Some(start) = files.motion else {
+            return Ok(None);
+        };
+        let target = self.cached("motion", id, files, "mp4");
+        self.produce(target, |target| Task::ExtractMotion {
+            file: file.to_owned(),
+            start,
+            target,
+        })
+        .map(Some)
+    }
+
+    fn cached(&self, folder: &str, id: ItemId, files: &Files, extension: &str) -> PathBuf {
+        let version = version(&files.stamp);
+        self.paths
+            .cache
+            .join(format!("{folder}/{}-{version:08x}.{extension}", id.0))
+    }
+
+    fn produce(
+        &self,
+        target: PathBuf,
+        task: impl FnOnce(PathBuf) -> Task,
+    ) -> Result<PathBuf, Error> {
+        if target.exists() {
+            return Ok(target);
+        }
+        match self.pool.run(task(target.clone())) {
+            Outcome::Written | Outcome::Inspected(_) => Ok(target),
+            Outcome::Failed(reason) => Err(Error::Unreadable(reason)),
+        }
+    }
+}
+
+impl State {
+    fn tell(&mut self, event: Event) {
+        let frame = Arc::new(Frame::Event(event));
+        self.listeners
+            .retain(|listener| match listener.try_send(Arc::clone(&frame)) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+            });
+    }
+
+    fn tell_libraries(&mut self) {
+        self.tell(Event::Libraries(self.libraries.clone()));
+    }
+
+    fn show(&mut self, change: Change) -> Result<(), Error> {
+        if change.is_empty() {
+            return Ok(());
+        }
+        self.timeline.apply(change.clone());
+        self.tell(Event::Items(change));
+        self.refresh_albums()
+    }
+
+    fn refresh_albums(&mut self) -> Result<(), Error> {
+        let albums = self.store.albums()?;
+        if albums != self.albums {
+            self.albums.clone_from(&albums);
+            self.tell(Event::Albums(albums));
+        }
+        Ok(())
+    }
+}
+
+fn library(stored: StoredLibrary) -> Library {
+    Library {
+        id: stored.id,
+        name: stored.name,
+        place: stored.place,
+        presence: Presence::Offline,
+        progress: None,
+    }
+}
+
+fn named(name: &str) -> Result<String, Error> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(Error::NoName);
+    }
+    Ok(name.to_owned())
+}
+
+fn overlaps(one: &Place, other: &Place) -> bool {
+    let (one, other) = match (one, other) {
+        (Place::Folder(one), Place::Folder(other)) => (one, other),
+        (
+            Place::Drive { volume, folder },
+            Place::Drive {
+                volume: other_volume,
+                folder: other_folder,
+            },
+        ) if volume == other_volume => (folder, other_folder),
+        _ => return false,
+    };
+    one.starts_with(other) || other.starts_with(one)
+}

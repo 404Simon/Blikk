@@ -1,0 +1,91 @@
+use std::io::{self, BufWriter};
+use std::path::PathBuf;
+use std::process;
+use std::time::Duration;
+
+use blikk_core::frame;
+use blikk_core::item::Inspection;
+use crossbeam_channel::{Receiver, RecvTimeoutError, unbounded};
+use serde::{Deserialize, Serialize};
+
+pub(crate) const COMMAND: &str = "worker";
+const LONGEST_TASK: Duration = Duration::from_secs(120);
+const NICENESS: i32 = 10;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum Task {
+    Inspect(PathBuf),
+    Draw {
+        file: PathBuf,
+        target: PathBuf,
+    },
+    Convert {
+        file: PathBuf,
+        target: PathBuf,
+    },
+    ExtractMotion {
+        file: PathBuf,
+        start: u64,
+        target: PathBuf,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum Outcome {
+    Inspected(Inspection),
+    Written,
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beat {
+    Started,
+    Finished,
+}
+
+pub(crate) fn run() -> io::Result<()> {
+    rustix::process::nice(NICENESS)?;
+    let (beats, heard) = unbounded();
+    std::thread::spawn(move || abort_when_stuck(&heard));
+    let mut tasks = io::stdin().lock();
+    let mut outcomes = BufWriter::new(io::stdout().lock());
+    while let Some(task) = frame::read(&mut tasks)? {
+        beats.send(Beat::Started).map_err(io::Error::other)?;
+        let outcome = perform(task);
+        beats.send(Beat::Finished).map_err(io::Error::other)?;
+        frame::write(&mut outcomes, &outcome)?;
+    }
+    Ok(())
+}
+
+fn abort_when_stuck(beats: &Receiver<Beat>) {
+    while let Ok(beat) = beats.recv() {
+        if matches!(beat, Beat::Started)
+            && beats.recv_timeout(LONGEST_TASK) == Err(RecvTimeoutError::Timeout)
+        {
+            process::abort();
+        }
+    }
+}
+
+fn perform(task: Task) -> Outcome {
+    let written = match task {
+        Task::Inspect(file) => {
+            return match blikk_media::inspect(&file) {
+                Ok(inspection) => Outcome::Inspected(inspection),
+                Err(error) => Outcome::Failed(error.to_string()),
+            };
+        }
+        Task::Draw { file, target } => blikk_media::draw_thumbnail(&file, &target),
+        Task::Convert { file, target } => blikk_media::convert(&file, &target),
+        Task::ExtractMotion {
+            file,
+            start,
+            target,
+        } => blikk_media::extract_motion(&file, start, &target),
+    };
+    match written {
+        Ok(()) => Outcome::Written,
+        Err(error) => Outcome::Failed(error.to_string()),
+    }
+}

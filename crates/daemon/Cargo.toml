@@ -1,0 +1,32 @@
+[package]
+name = "blikk-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "blikk"
+path = "src/main.rs"
+
+[dependencies]
+blikk-core.workspace = true
+blikk-library.workspace = true
+blikk-media.workspace = true
+crossbeam-channel.workspace = true
+landlock.workspace = true
+notify.workspace = true
+rustix.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

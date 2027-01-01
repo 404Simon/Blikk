@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::item::{Album, AlbumId, Item, ItemId, Library, LibraryId, Place};
+use crate::item::{Album, AlbumId, Item, ItemId, Library, LibraryId};
 use crate::timeline::Change;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -20,7 +20,7 @@ pub struct Envelope {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
-    AddLibrary { name: String, place: Place },
+    AddLibrary { name: String, folder: PathBuf },
     RenameLibrary { library: LibraryId, name: String },
     ForgetLibrary(LibraryId),
     CreateAlbum { name: String, items: Vec<ItemId> },
