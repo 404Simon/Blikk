@@ -271,10 +271,9 @@ fn check(p: &Palette, is_on: bool) -> El {
 fn photo(s: &State, p: &Palette, item: &Item, tile: Tile, height: f32) -> El {
     let id = item.id;
     let is_selected = s.selection.contains(id);
-    let picture = s
-        .pictures
-        .as_ref()
-        .map_or(Picture::Pending, |pictures| pictures.thumbnail(item));
+    let picture = s.pictures.as_ref().map_or(Picture::Pending, |pictures| {
+        pictures.thumbnail(item, height * s.scale)
+    });
     let base = el()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .radius(TILE_RADIUS)

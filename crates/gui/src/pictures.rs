@@ -5,11 +5,17 @@ use std::path::{Path, PathBuf};
 
 use blikk_core::item::{Item, ItemId, Thumbnail};
 use blikk_core::paths::Paths;
-use rune::{Image, ImageCache, SurfaceFit, Waker};
+use rune::{GpuBudget, Image, ImageCache, ImageLimits, SurfaceFit, Waker};
 
-const THUMBNAILS: usize = 400;
-const PHOTOS: usize = 7;
-const THUMBNAIL_EDGE: f32 = 512.0;
+const THUMBNAILS: usize = 1000;
+const PHOTOS: usize = 5;
+const LARGE: f32 = 512.0;
+const SMALL: f32 = 256.0;
+const USUAL_ASPECT: f32 = 1.5;
+const OFF_SCREEN: GpuBudget = GpuBudget {
+    resident: 192 * 1024 * 1024,
+    volatile: 0,
+};
 
 pub(crate) enum Picture {
     Shown(Image),
@@ -20,57 +26,68 @@ pub(crate) enum Picture {
 pub(crate) struct Pictures {
     cache: ImageCache,
     paths: Paths,
-    thumbnails: RefCell<Recent<(ItemId, u32)>>,
-    photos: RefCell<Recent<(PathBuf, Option<[u32; 2]>)>>,
+    thumbnails: RefCell<Recent<(ItemId, u32, u32)>>,
+    photos: RefCell<Recent<(PathBuf, [u32; 2])>>,
+    whole: RefCell<Recent<PathBuf>>,
     arriving: RefCell<Vec<Image>>,
 }
 
 impl Pictures {
     pub(crate) fn new(waker: Waker, paths: Paths) -> Self {
+        ImageCache::set_gpu_budget(Some(OFF_SCREEN));
+        let limits = ImageLimits::new().with_gpu_only(true);
         Self {
-            cache: ImageCache::new(waker),
+            cache: ImageCache::new(waker).with_default_limits(limits),
             paths,
             thumbnails: RefCell::new(Recent::new(THUMBNAILS)),
             photos: RefCell::new(Recent::new(PHOTOS)),
+            whole: RefCell::new(Recent::new(1)),
             arriving: RefCell::default(),
         }
     }
 
-    pub(crate) fn thumbnail(&self, item: &Item) -> Picture {
+    pub(crate) fn thumbnail(&self, item: &Item, height: f32) -> Picture {
         let version = match item.thumbnail {
             Thumbnail::Pending => return Picture::Pending,
             Thumbnail::Failed => return Picture::Failed,
             Thumbnail::Ready { version } => version,
         };
-        let image = self
-            .thumbnails
-            .borrow_mut()
-            .get_or_load((item.id, version), || {
-                let path = self.paths.thumbnail(item.id, version);
-                self.cache.file(path, THUMBNAIL_EDGE, 1.0)
-            });
+        let edge = if height * USUAL_ASPECT <= SMALL {
+            SMALL
+        } else {
+            LARGE
+        };
+        let key = (item.id, version, edge.to_bits());
+        let image = self.thumbnails.borrow_mut().get_or_load(key, || {
+            let path = self.paths.thumbnail(item.id, version);
+            self.cache
+                .file_resized(path, [edge, edge], 1.0, SurfaceFit::Fit)
+        });
         Picture::Shown(image)
     }
 
     pub(crate) fn fitted(&self, path: &Path, pixels: [f32; 2]) -> Image {
-        let key = (path.to_owned(), Some(pixels.map(f32::to_bits)));
-        self.photo(key, || {
-            self.cache.file_resized(path, pixels, 1.0, SurfaceFit::Fit)
+        let key = (path.to_owned(), pixels.map(f32::to_bits));
+        self.photos.borrow_mut().get_or_load(key, || {
+            self.expect(self.cache.file_resized(path, pixels, 1.0, SurfaceFit::Fit))
         })
     }
 
     pub(crate) fn whole(&self, path: &Path) -> Image {
-        self.photo((path.to_owned(), None), || {
-            self.cache.file(path, THUMBNAIL_EDGE, 1.0)
+        self.whole.borrow_mut().get_or_load(path.to_owned(), || {
+            self.expect(self.cache.file(path, LARGE, 1.0))
         })
     }
 
-    fn photo(&self, key: (PathBuf, Option<[u32; 2]>), load: impl FnOnce() -> Image) -> Image {
-        self.photos.borrow_mut().get_or_load(key, || {
-            let image = load();
-            self.arriving.borrow_mut().push(image.clone());
-            image
-        })
+    fn expect(&self, image: Image) -> Image {
+        self.arriving.borrow_mut().push(image.clone());
+        image
+    }
+
+    pub(crate) fn forget_photos(&self) {
+        self.photos.borrow_mut().images.clear();
+        self.whole.borrow_mut().images.clear();
+        self.arriving.borrow_mut().clear();
     }
 
     pub(crate) fn has_arrivals(&self) -> bool {

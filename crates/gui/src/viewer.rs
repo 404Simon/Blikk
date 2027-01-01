@@ -185,6 +185,9 @@ impl State {
 
     pub(crate) fn close_viewer(&mut self, tx: &mut Tx) {
         if let Some(viewer) = self.viewer.take() {
+            if let Some(pictures) = &self.pictures {
+                pictures.forget_photos();
+            }
             tx.set_full_screen(false);
             tx.focus_and_reveal(crate::photos::item_key(viewer.item), false);
         }
@@ -364,7 +367,7 @@ fn stage(
             }
             _ => None,
         };
-        let shown = detail.or_else(|| match pictures.thumbnail(item) {
+        let shown = detail.or_else(|| match pictures.thumbnail(item, image[1] * s.scale) {
             Picture::Shown(image) => Some(image),
             Picture::Pending | Picture::Failed => None,
         });

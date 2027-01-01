@@ -89,7 +89,7 @@ fn card(s: &State, p: &Palette, album: &Album, first: Option<&Item>, size: f32) 
         .center();
     let picture = first
         .zip(s.pictures.as_ref())
-        .map(|(item, pictures)| pictures.thumbnail(item));
+        .map(|(item, pictures)| pictures.thumbnail(item, size * s.scale));
     let face = match picture {
         Some(Picture::Shown(image)) => face.pixels_fit(image.pixels(), SurfaceFit::Fill),
         Some(Picture::Pending | Picture::Failed) | None => {
