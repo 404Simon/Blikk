@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
 use blikk_core::fingerprint::Fingerprint;
-use blikk_core::import::{AlbumChoice, Copying, Device, Import, ShotId, ShotState, Source, Stage};
+use blikk_core::import::{
+    AlbumChoice, Copying, Device, Import, Shot, ShotId, ShotState, Source, Stage,
+};
 use blikk_core::item::{LibraryId, LocalTime};
 use blikk_core::protocol::{Copy, Event};
 use blikk_import::process::{self, Address, Failure, Opening, Remote};
@@ -706,12 +708,13 @@ impl State {
         self.set_import(is_worth_telling.then_some(import));
     }
 
+    fn shot(&mut self, id: ShotId) -> Option<&mut Shot> {
+        self.shots.get_mut(usize::try_from(id.0).ok()?)
+    }
+
     fn set_shots(&mut self, states: Vec<(ShotId, ShotState)>) {
         for (id, state) in &states {
-            let shot = usize::try_from(id.0)
-                .ok()
-                .and_then(|index| self.shots.get_mut(index));
-            if let Some(shot) = shot {
+            if let Some(shot) = self.shot(*id) {
                 shot.state.clone_from(state);
             }
         }
@@ -761,9 +764,8 @@ impl State {
         let is_copied = state == ShotState::Copied;
         let is_wanted = !session.has_stopped(stops);
         let is_waiting = self
-            .shots
-            .iter()
-            .any(|known| known.id == shot && known.state == ShotState::Waiting);
+            .shot(shot)
+            .is_some_and(|shot| shot.state == ShotState::Waiting);
         if is_waiting != is_wanted || !(is_wanted || is_copied) {
             return;
         }
