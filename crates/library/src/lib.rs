@@ -1,4 +1,5 @@
 pub mod class;
+pub mod imports;
 mod migrations;
 pub mod reconcile;
 pub mod scan;

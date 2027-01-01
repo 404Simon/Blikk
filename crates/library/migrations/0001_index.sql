@@ -25,6 +25,7 @@ CREATE TABLE files (
     height INTEGER,
     milliseconds INTEGER,
     motion INTEGER,
+    fingerprint INTEGER,
     thumbnail INTEGER,
     UNIQUE (library, path)
 ) STRICT;
@@ -32,6 +33,7 @@ CREATE TABLE files (
 CREATE INDEX files_by_stem ON files (library, stem);
 CREATE INDEX files_to_inspect ON files (library, modified DESC) WHERE inspected = 0;
 CREATE INDEX files_to_draw ON files (library, taken DESC) WHERE inspected = 1 AND thumbnail IS NULL;
+CREATE INDEX files_by_size ON files (library, bytes);
 CREATE INDEX files_by_leader ON files (leader) WHERE leader IS NOT NULL;
 
 CREATE TABLE albums (
@@ -46,3 +48,25 @@ CREATE TABLE album_files (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX album_files_by_file ON album_files (file);
+
+CREATE TABLE imported (
+    library INTEGER NOT NULL REFERENCES libraries ON DELETE CASCADE,
+    device TEXT NOT NULL,
+    path BLOB NOT NULL,
+    bytes INTEGER NOT NULL,
+    modified INTEGER,
+    PRIMARY KEY (library, device, path)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE import_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    library INTEGER NOT NULL REFERENCES libraries ON DELETE CASCADE,
+    device TEXT NOT NULL,
+    path BLOB NOT NULL,
+    folder BLOB,
+    album INTEGER REFERENCES albums ON DELETE SET NULL,
+    UNIQUE (library, device, path)
+) STRICT;
+
+CREATE INDEX import_queue_in_order ON import_queue (library, device, id);
+CREATE INDEX import_queue_by_album ON import_queue (album) WHERE album IS NOT NULL;

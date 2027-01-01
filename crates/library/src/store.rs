@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::class::Class;
 use crate::migrations::migrate;
-use crate::reconcile::{Known, Plan, Stamp};
+use crate::reconcile::{Found, Known, Plan, Stamp};
 use crate::scope::Scopes;
 
 const LONGEST_LIVE_PHOTO: i64 = 5_000;
@@ -56,7 +56,7 @@ pub struct Files {
 }
 
 pub struct Store {
-    connection: Connection,
+    pub(crate) connection: Connection,
 }
 
 type Group = (i64, Vec<u8>);
@@ -208,25 +208,12 @@ impl Store {
             transaction
                 .prepare_cached(
                     "UPDATE files SET bytes = ?2, modified = ?3, inode = ?4, inspected = 0,
-                     thumbnail = NULL WHERE id = ?1",
+                     fingerprint = NULL, thumbnail = NULL WHERE id = ?1",
                 )?
                 .execute(params![id.0, size(stamp), stamp.modified, inode(stamp)])?;
         }
         for found in &plan.added {
-            transaction
-                .prepare_cached(
-                    "INSERT INTO files (library, path, stem, class, bytes, modified, inode)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                )?
-                .execute(params![
-                    library.0,
-                    bytes(&found.path),
-                    stem(&found.path),
-                    class(&found.path),
-                    size(&found.stamp),
-                    found.stamp.modified,
-                    inode(&found.stamp)
-                ])?;
+            add_file(&transaction, library, found)?;
         }
 
         finish(transaction, &groups, before)
@@ -286,7 +273,7 @@ impl Store {
             transaction
                 .prepare_cached(
                     "UPDATE files SET inspected = 1, taken = ?4, width = ?5, height = ?6,
-                     milliseconds = ?7, motion = ?8
+                     milliseconds = ?7, motion = ?8, fingerprint = ?9
                      WHERE id = ?1 AND bytes = ?2 AND modified = ?3",
                 )?
                 .execute(params![
@@ -298,6 +285,7 @@ impl Store {
                     inspection.size.map(|size| size.height),
                     inspection.milliseconds,
                     inspection.motion.map(u64::cast_signed),
+                    inspection.fingerprint.map(|fingerprint| fingerprint.0),
                 ])?;
         }
         finish(transaction, &groups, before)
@@ -405,8 +393,9 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut query = self.connection.prepare_cached(
-            "SELECT DISTINCT coalesce(leader, id) FROM album_files JOIN files ON files.id = file
-             WHERE album = ?1 ORDER BY 1",
+            "SELECT DISTINCT item.id FROM album_files JOIN files ON files.id = file
+             JOIN files AS item ON item.id = coalesce(files.leader, files.id)
+             WHERE album = ?1 AND item.inspected = 1 ORDER BY 1",
         )?;
         for album in &mut albums {
             album.items = query
@@ -474,6 +463,24 @@ pub const fn version(stamp: &Stamp) -> u32 {
     u32::from_le_bytes(low)
 }
 
+pub(crate) fn add_file(transaction: &Transaction, library: LibraryId, found: &Found) -> Result<()> {
+    transaction
+        .prepare_cached(
+            "INSERT INTO files (library, path, stem, class, bytes, modified, inode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (library, path) DO NOTHING",
+        )?
+        .execute(params![
+            library.0,
+            bytes(&found.path),
+            stem(&found.path),
+            class(&found.path),
+            size(&found.stamp),
+            found.stamp.modified,
+            inode(&found.stamp)
+        ])?;
+    Ok(())
+}
+
 fn add_to_album(transaction: &Transaction, album: AlbumId, items: &[ItemId]) -> Result<()> {
     for item in items {
         transaction
@@ -483,7 +490,7 @@ fn add_to_album(transaction: &Transaction, album: AlbumId, items: &[ItemId]) -> 
     Ok(())
 }
 
-fn finish(
+pub(crate) fn finish(
     transaction: Transaction,
     groups: &BTreeSet<Group>,
     mut before: HashMap<ItemId, Item>,
@@ -524,7 +531,10 @@ fn group_of(transaction: &Transaction, id: ItemId) -> Result<Option<Group>> {
         .optional()?)
 }
 
-fn visible(transaction: &Transaction, groups: &BTreeSet<Group>) -> Result<HashMap<ItemId, Item>> {
+pub(crate) fn visible(
+    transaction: &Transaction,
+    groups: &BTreeSet<Group>,
+) -> Result<HashMap<ItemId, Item>> {
     let mut query =
         transaction.prepare_cached(&format!("{ITEM} AND library = ?1 AND stem = ?2"))?;
     let mut items = HashMap::new();
@@ -591,7 +601,7 @@ fn class(path: &Path) -> i64 {
     }
 }
 
-fn stem(path: &Path) -> Vec<u8> {
+pub(crate) fn stem(path: &Path) -> Vec<u8> {
     bytes(&path.with_extension("")).to_ascii_lowercase()
 }
 
@@ -604,10 +614,10 @@ fn contents(scope: &Path) -> (Vec<u8>, Vec<u8>) {
     ([scope, b"/"].concat(), [scope, &[after_slash]].concat())
 }
 
-fn bytes(path: &Path) -> &[u8] {
+pub(crate) fn bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_bytes()
 }
 
-fn path(bytes: Vec<u8>) -> PathBuf {
+pub(crate) fn path(bytes: Vec<u8>) -> PathBuf {
     OsString::from_vec(bytes).into()
 }

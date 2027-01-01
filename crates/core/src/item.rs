@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::fingerprint::Fingerprint;
+
 macro_rules! ids {
     ($($name:ident),*) => {
         $(
@@ -42,6 +44,7 @@ pub struct Inspection {
     pub size: Option<Size>,
     pub milliseconds: Option<u32>,
     pub motion: Option<u64>,
+    pub fingerprint: Option<Fingerprint>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

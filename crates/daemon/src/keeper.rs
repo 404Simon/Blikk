@@ -141,8 +141,8 @@ impl Keeper {
 
     #[tracing::instrument(level = "debug", skip_all, fields(library = self.library.name))]
     fn update(&self, root: &Path, scopes: &Scopes) -> Result<(), Error> {
-        let scan = scan(root, scopes)?;
         let mut known = self.hub.known(self.library.id, scopes)?;
+        let scan = scan(root, scopes)?;
         known.retain(|known| {
             !scan
                 .unreadable
@@ -285,6 +285,7 @@ impl Keeper {
                         size: None,
                         milliseconds: None,
                         motion: None,
+                        fingerprint: None,
                     },
                 };
                 (job, inspection)

@@ -6,11 +6,15 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::slice;
 
+use crate::imports::{Import, Original};
 use crate::reconcile::{Plan, reconcile};
 use crate::scan::scan;
 use crate::scope::Scopes;
 use crate::store::Store;
+use blikk_core::fingerprint::Fingerprint;
+use blikk_core::import::{AlbumChoice, Device};
 use blikk_core::item::{Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Size};
 use blikk_core::timeline::Timeline;
 use proptest::prelude::*;
@@ -73,6 +77,7 @@ impl Bench {
                     }),
                     milliseconds: is_clip.then_some(3_000),
                     motion: None,
+                    fingerprint: Some(Fingerprint(job.stamp.bytes.cast_signed())),
                 };
                 (job, inspection)
             })
@@ -204,6 +209,129 @@ fn an_unreadable_folder_is_reported() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(scan.found, []);
     assert_eq!(scan.unreadable, [PathBuf::from("locked")]);
+}
+
+fn card(library: LibraryId) -> Import {
+    Import {
+        library,
+        device: Device::Drive {
+            volume: "card".to_owned(),
+        },
+    }
+}
+
+fn leads(paths: &[&str]) -> Vec<PathBuf> {
+    paths.iter().map(PathBuf::from).collect()
+}
+
+#[test]
+fn a_finished_import_is_the_same_before_and_after_a_scan() {
+    for is_scanned_first in [true, false] {
+        let mut bench = Bench::new();
+        let import = card(bench.library);
+        let album = AlbumChoice::New("Norway".to_owned());
+        bench
+            .store
+            .enqueue(&import, &leads(&["IMG_1.HEIC"]), None, Some(&album))
+            .unwrap();
+        let queued = bench.store.next_in_queue(&import).unwrap().unwrap();
+        bench.write("day/IMG_1.HEIC", "photo");
+        bench.write("day/IMG_1.mov", "clip");
+        let found = scan(&bench.pictures(), &Scopes::everything())
+            .unwrap()
+            .found;
+        let original = Original {
+            path: "IMG_1.HEIC".into(),
+            bytes: 5,
+            modified: None,
+        };
+
+        if is_scanned_first {
+            bench.update();
+        }
+        let change = bench
+            .store
+            .finish_import(&import, &queued, slice::from_ref(&original), &found)
+            .unwrap();
+        bench.timeline.apply(change);
+        bench.update();
+
+        let item = bench.only();
+        assert_eq!(item.kind, Kind::Live);
+        assert_eq!(bench.store.albums().unwrap()[0].items, [item.id]);
+        assert_eq!(bench.store.imported(&import).unwrap(), [original]);
+        assert_eq!(bench.store.next_in_queue(&import).unwrap(), None);
+        assert_eq!(bench.files().len(), 2);
+    }
+}
+
+#[test]
+fn a_queue_survives_a_restart_and_belongs_to_one_device() {
+    let mut bench = Bench::new();
+    let import = card(bench.library);
+    let other = Import {
+        device: Device::Drive {
+            volume: "other".to_owned(),
+        },
+        ..import.clone()
+    };
+    let folder = Some(Path::new("Trips"));
+    let queue = leads(&["b.jpg", "a.jpg", "c.jpg"]);
+    bench.store.enqueue(&import, &queue, folder, None).unwrap();
+    bench.reopen();
+
+    let waiting = bench.store.queue(&import).unwrap();
+    let paths: Vec<_> = waiting.iter().map(|queued| &queued.path).collect();
+    assert_eq!(paths, queue.iter().collect::<Vec<_>>());
+    assert_eq!(bench.store.queue(&other).unwrap(), []);
+    bench.store.dequeue(&waiting[0]).unwrap();
+    let next = bench.store.next_in_queue(&import).unwrap().unwrap();
+    assert_eq!(next.path, Path::new("a.jpg"));
+    assert_eq!(next.folder.as_deref(), folder);
+    bench.store.clear_queue(&other).unwrap();
+    assert_eq!(bench.store.queue(&import).unwrap().len(), 2);
+    bench.store.forget_library(bench.library).unwrap();
+    assert_eq!(bench.store.queue(&import).unwrap(), []);
+}
+
+#[test]
+fn finishing_a_photo_keeps_a_newer_request_for_it() {
+    let mut bench = Bench::new();
+    let import = card(bench.library);
+    let photo = leads(&["a.jpg"]);
+    bench.store.enqueue(&import, &photo, None, None).unwrap();
+    let stopped = bench.store.next_in_queue(&import).unwrap().unwrap();
+    bench.store.clear_queue(&import).unwrap();
+    let folder = Path::new("Norway");
+    bench
+        .store
+        .enqueue(&import, &photo, Some(folder), None)
+        .unwrap();
+
+    bench
+        .store
+        .finish_import(&import, &stopped, &[], &[])
+        .unwrap();
+
+    let next = bench.store.next_in_queue(&import).unwrap().unwrap();
+    assert_eq!(next.folder.as_deref(), Some(folder));
+}
+
+#[test]
+fn a_deleted_album_does_not_stop_the_photos_that_wait_for_it() {
+    let mut bench = Bench::new();
+    let import = card(bench.library);
+    let album = bench.store.create_album("Norway", &[]).unwrap();
+    let choice = AlbumChoice::Existing(album);
+    bench
+        .store
+        .enqueue(&import, &leads(&["a.jpg"]), None, Some(&choice))
+        .unwrap();
+
+    bench.store.delete_album(album).unwrap();
+
+    let next = bench.store.next_in_queue(&import).unwrap().unwrap();
+    assert_eq!(next.album, None);
 }
 
 #[derive(Clone, Debug)]

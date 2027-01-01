@@ -1,0 +1,156 @@
+use std::fmt::{self, Display, Formatter};
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::item::{AlbumId, LibraryId, LocalTime};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Device {
+    Drive { volume: String },
+}
+
+impl Display for Device {
+    fn fmt(&self, formatter: &mut Formatter) -> fmt::Result {
+        match self {
+            Self::Drive { volume } => write!(formatter, "drive:{volume}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub device: Device,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ShotId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShotKind {
+    Photo,
+    Live,
+    Video,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShotState {
+    New,
+    Known,
+    Waiting,
+    Copied,
+    Failed(String),
+}
+
+impl ShotState {
+    pub const fn can_be_copied(&self) -> bool {
+        matches!(self, Self::New | Self::Failed(_))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shot {
+    pub id: ShotId,
+    pub kind: ShotKind,
+    pub taken: LocalTime,
+    pub bytes: u64,
+    pub state: ShotState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stage {
+    Connecting,
+    Listing { found: u64 },
+    Comparing { done: u64, total: u64 },
+    Ready,
+    Closed,
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Copying {
+    pub done: u64,
+    pub total: u64,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Import {
+    pub source: Source,
+    pub library: LibraryId,
+    pub stage: Stage,
+    pub copying: Option<Copying>,
+    pub copied: u64,
+    pub failed: u64,
+    pub left_over: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlbumChoice {
+    Existing(AlbumId),
+    New(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "PathBuf", into = "PathBuf")]
+pub struct Folder(PathBuf);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BadFolder {
+    #[error("this folder is not in the library")]
+    Outside,
+    #[error("Blikk does not show what is in hidden folders, choose another one")]
+    Hidden,
+}
+
+impl Folder {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl TryFrom<PathBuf> for Folder {
+    type Error = BadFolder;
+
+    fn try_from(path: PathBuf) -> Result<Self, BadFolder> {
+        for part in path.components() {
+            match part {
+                Component::Normal(name) if name.as_encoded_bytes().starts_with(b".") => {
+                    return Err(BadFolder::Hidden);
+                }
+                Component::Normal(_) => {}
+                Component::Prefix(_)
+                | Component::RootDir
+                | Component::CurDir
+                | Component::ParentDir => return Err(BadFolder::Outside),
+            }
+        }
+        Ok(Self(path))
+    }
+}
+
+impl From<Folder> for PathBuf {
+    fn from(folder: Folder) -> Self {
+        folder.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_stays_inside_the_library_and_is_never_hidden() {
+        for good in ["", "Trips", "Trips/Norway 2024"] {
+            assert_eq!(
+                Folder::try_from(PathBuf::from(good)).unwrap().path(),
+                Path::new(good)
+            );
+        }
+        for bad in ["/tmp", "..", "a/../b", ".hidden", "a/.b"] {
+            assert!(Folder::try_from(PathBuf::from(bad)).is_err(), "{bad}");
+        }
+    }
+}

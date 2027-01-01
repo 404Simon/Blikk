@@ -1,5 +1,6 @@
 use std::fs::Metadata;
 use std::io::{self, BufRead, Seek};
+use std::time::SystemTime;
 
 use blikk_core::item::LocalTime;
 use exif::{In, Reader, Tag, Value};
@@ -11,8 +12,11 @@ use jiff::tz::{Offset, TimeZone};
 const FIRST_YEAR: i16 = 1971;
 
 pub(crate) fn modified(metadata: &Metadata) -> io::Result<LocalTime> {
-    let modified = Timestamp::try_from(metadata.modified()?).map_err(io::Error::other)?;
-    Ok(here(modified))
+    Ok(local_time(metadata.modified()?))
+}
+
+pub fn local_time(time: SystemTime) -> LocalTime {
+    Timestamp::try_from(time).map_or(LocalTime(0), here)
 }
 
 pub(crate) fn photographed(reader: &mut (impl BufRead + Seek)) -> Option<LocalTime> {

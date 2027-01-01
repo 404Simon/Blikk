@@ -13,9 +13,12 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use blikk_core::fingerprint::Fingerprint;
 use blikk_core::item::{Inspection, LocalTime, Size};
 use image::RgbImage;
 use image::codecs::jpeg::JpegEncoder;
+
+pub use time::local_time;
 
 const THUMBNAIL_EDGE: u32 = 512;
 const THUMBNAIL_QUALITY: u8 = 82;
@@ -44,18 +47,21 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub fn inspect(path: &Path) -> io::Result<Inspection> {
     let modified = time::modified(&fs::metadata(path)?)?;
+    let fingerprint = Some(Fingerprint::of_file(&File::open(path)?)?);
     Ok(read(path).map_or(
         Inspection {
             taken: modified,
             size: None,
             milliseconds: None,
             motion: None,
+            fingerprint,
         },
         |known| Inspection {
             taken: known.taken.unwrap_or(modified),
             size: Some(known.size),
             milliseconds: known.milliseconds,
             motion: known.motion,
+            fingerprint,
         },
     ))
 }
