@@ -47,8 +47,24 @@ pub(crate) fn view(scene: &Scene) -> El {
         .w_full()
         .gap(2.0)
         .scroll(ScrollSpec::default())
-        .child(entry(s, p, Icon::Photos, "Photos", "photos", Route::Photos))
-        .child(entry(s, p, Icon::Album, "Albums", "albums", Route::Albums))
+        .child(entry(
+            s,
+            p,
+            Icon::Photos,
+            "Photos",
+            "photos",
+            Route::Photos,
+            None,
+        ))
+        .child(entry(
+            s,
+            p,
+            Icon::Album,
+            "Albums",
+            "albums",
+            Route::Albums,
+            None,
+        ))
         .children(heading)
         .children((!is_open).then(|| el().w_full().h(1.0).my(10.0).fill(p.line)))
         .children(libraries);
@@ -89,10 +105,19 @@ pub(crate) fn view(scene: &Scene) -> El {
             "Settings",
             "settings",
             Route::Settings,
+            None,
         ))
 }
 
-fn entry(s: &State, p: &Palette, icon: Icon, label: &str, key: &str, route: Route) -> El {
+fn entry(
+    s: &State,
+    p: &Palette,
+    icon: Icon,
+    label: &str,
+    key: &str,
+    route: Route,
+    note: Option<El>,
+) -> El {
     let is_current = match route {
         Route::Albums => matches!(s.route, Route::Albums | Route::Album(_)),
         Route::Photos | Route::Library(_) | Route::Album(_) | Route::Settings => s.route == route,
@@ -103,16 +128,12 @@ fn entry(s: &State, p: &Palette, icon: Icon, label: &str, key: &str, route: Rout
     } else {
         (p.side, p.ink)
     };
-    let element = pressable(row().key(format!("go-{key}")), "link", label)
-        .a11y_selected(is_current)
+    let name = row()
         .w_full()
-        .min_h(CONTROL)
+        .h(CONTROL)
         .px(7.5)
         .gap(10.0)
         .items_center()
-        .radius(RADIUS)
-        .fill(fill)
-        .hover_fill(if is_current { fill } else { p.hover })
         .child(icon.draw(ICON).color(ink))
         .children(is_open.then(|| {
             text(label)
@@ -120,7 +141,15 @@ fn entry(s: &State, p: &Palette, icon: Icon, label: &str, key: &str, route: Rout
                 .color(ink)
                 .truncate()
                 .grow(1.0)
-        }))
+        }));
+    let element = pressable(col().key(format!("go-{key}")), "link", label)
+        .a11y_selected(is_current)
+        .w_full()
+        .radius(RADIUS)
+        .fill(fill)
+        .hover_fill(if is_current { fill } else { p.hover })
+        .child(name)
+        .children(note)
         .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(route, tx));
     if is_open {
         element
@@ -136,7 +165,6 @@ fn library_entry(s: &State, p: &Palette, library: &Library, is_open: bool) -> El
     };
     let key = format!("library-{}", library.id.0);
     let is_offline = library.presence == Presence::Offline;
-    let element = entry(s, p, icon, &library.name, &key, Route::Library(library.id));
     let note = is_open
         .then(|| {
             if is_offline {
@@ -144,6 +172,7 @@ fn library_entry(s: &State, p: &Palette, library: &Library, is_open: bool) -> El
                     text("Not connected")
                         .font(theme::SMALL)
                         .color(p.soft)
+                        .key(format!("offline-{key}"))
                         .pl(34.0)
                         .pb(6.0),
                 );
@@ -166,14 +195,14 @@ fn library_entry(s: &State, p: &Palette, library: &Library, is_open: bool) -> El
             )
         })
         .flatten();
-    col()
-        .w_full()
-        .child(if is_offline {
-            element.described_by("not-connected")
-        } else {
-            element
-        })
-        .children(note)
+    let described_by = format!("offline-{key}");
+    let route = Route::Library(library.id);
+    let element = entry(s, p, icon, &library.name, &key, route, note);
+    if is_offline && is_open {
+        element.described_by(described_by)
+    } else {
+        element
+    }
 }
 
 fn share(done: u64, total: u64) -> f32 {
