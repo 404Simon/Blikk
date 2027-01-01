@@ -1,0 +1,60 @@
+use std::sync::LazyLock;
+
+use icondata_core::Icon as IconData;
+use rune::text::icon::OwnedIcon;
+use rune::{El, icon};
+
+macro_rules! icons {
+    ($($name:ident => $data:ident),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Icon { $($name),* }
+
+        impl Icon {
+            pub(crate) fn draw(self, size: f32) -> El {
+                match self {
+                    $(Self::$name => {
+                        static ICON: LazyLock<OwnedIcon> =
+                            LazyLock::new(|| outline(stringify!($name), icondata_lu::$data));
+                        icon(ICON.clone(), size)
+                    })*
+                }
+            }
+        }
+    };
+}
+
+icons! {
+    Album => LuLibrary,
+    AlbumAdd => LuFolderPlus,
+    Back => LuArrowLeft,
+    Check => LuCheck,
+    ChevronLeft => LuChevronLeft,
+    ChevronRight => LuChevronRight,
+    Close => LuX,
+    Drive => LuUsb,
+    Edit => LuPencil,
+    Folder => LuFolder,
+    FullScreen => LuMaximize,
+    Info => LuInfo,
+    Live => LuCircleDot,
+    Mute => LuVolumeX,
+    Pause => LuPause,
+    Photos => LuImages,
+    Play => LuPlay,
+    Plus => LuPlus,
+    Settings => LuSettings,
+    Sidebar => LuPanelLeft,
+    Trash => LuTrash2,
+    Unreadable => LuImageOff,
+    Volume => LuVolume2,
+    ZoomIn => LuZoomIn,
+    ZoomOut => LuZoomOut,
+}
+
+fn outline(name: &'static str, data: IconData) -> OwnedIcon {
+    let drawing = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
+        data.data
+    );
+    OwnedIcon::svg(name, drawing)
+}

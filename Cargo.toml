@@ -57,20 +57,25 @@ blikk-core = { path = "crates/core" }
 blikk-library = { path = "crates/library" }
 blikk-media = { path = "crates/media" }
 crossbeam-channel = "0.5"
+data-encoding = "2"
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 jpeg-decoder = { version = "0.3", default-features = false }
 landlock = "0.4"
 libheif-rs = { version = "3.1", default-features = false, features = ["v1_17"] }
+icondata_core = "0.1"
+icondata_lu = "0.1"
 jiff = "0.2"
 kamadak-exif = "0.6"
 notify = "9"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "2dbe6988f741a8a01e54ca6025c3693b7d9f1951", features = ["native-file-dialog"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustix = { version = "1", features = ["event", "fs", "process"] }
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
 tempfile = "3"
 thiserror = "2"
 tracing = "0.1"
@@ -80,7 +85,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 1
 
 [profile.release]
 lto = "thin"

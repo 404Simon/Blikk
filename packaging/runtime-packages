@@ -3,6 +3,10 @@ gstreamer1.0-libav
 gstreamer1.0-plugins-bad
 gstreamer1.0-plugins-base
 gstreamer1.0-plugins-good
+libheif1
 libheif-plugin-aomdec
 libheif-plugin-libde265
-libheif1
+libvulkan1
+libwayland-client0
+libxkbcommon0
+mesa-vulkan-drivers

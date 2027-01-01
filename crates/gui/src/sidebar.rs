@@ -1,0 +1,183 @@
+use blikk_core::item::{Library, Place, Presence};
+use rune::{El, ScrollSpec, Spring, Tx, col, el, row, text};
+
+use crate::icons::Icon;
+use crate::numbers::float;
+use crate::shell::Scene;
+use crate::state::{Route, State};
+use crate::theme::{self, CONTROL, ICON, Palette, RADIUS};
+use crate::widgets::{icon_button, pressable, progress};
+
+const OPEN: f32 = 200.0;
+const RAIL: f32 = 48.0;
+const PADDING: f32 = 8.0;
+
+pub(crate) const fn width(s: &State) -> f32 {
+    if s.preferences.has_sidebar {
+        OPEN
+    } else {
+        RAIL
+    }
+}
+
+pub(crate) fn view(scene: &Scene) -> El {
+    let Scene {
+        state: s,
+        palette: p,
+        height,
+        ..
+    } = scene;
+    let is_open = s.preferences.has_sidebar;
+    let libraries = s
+        .libraries
+        .iter()
+        .map(|library| library_entry(s, p, library, is_open));
+    let heading = is_open.then(|| {
+        text("Libraries")
+            .font(theme::SMALL_STRONG)
+            .color(p.soft)
+            .px(8.0)
+            .pt(16.0)
+            .pb(6.0)
+    });
+    let places = col()
+        .key("places")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .gap(2.0)
+        .scroll(ScrollSpec::default())
+        .child(entry(s, p, Icon::Photos, "Photos", "photos", Route::Photos))
+        .child(entry(s, p, Icon::Album, "Albums", "albums", Route::Albums))
+        .children(heading)
+        .children((!is_open).then(|| el().w_full().h(1.0).my(10.0).fill(p.line)))
+        .children(libraries);
+    col()
+        .key("sidebar")
+        .role("navigation")
+        .label("Sidebar")
+        .absolute(0.0, 0.0)
+        .h(*height)
+        .animated_width(width(s), Spring::new(0.28, 0.0))
+        .clip_x()
+        .padding(PADDING)
+        .gap(12.0)
+        .fill(p.side)
+        .child(
+            row()
+                .w_full()
+                .h(CONTROL)
+                .items_center()
+                .child(
+                    icon_button(
+                        p.ink,
+                        "toggle-sidebar",
+                        Icon::Sidebar,
+                        "Show or hide labels",
+                    )
+                    .help_keys(["Ctrl", "B"])
+                    .expanded(is_open)
+                    .on_press(|s: &mut State, tx: &mut Tx| s.toggle_sidebar(tx)),
+                )
+                .children(is_open.then(|| text("Blikk").font(theme::HEADING).color(p.ink).pl(6.0))),
+        )
+        .child(places)
+        .child(entry(
+            s,
+            p,
+            Icon::Settings,
+            "Settings",
+            "settings",
+            Route::Settings,
+        ))
+}
+
+fn entry(s: &State, p: &Palette, icon: Icon, label: &str, key: &str, route: Route) -> El {
+    let is_current = match route {
+        Route::Albums => matches!(s.route, Route::Albums | Route::Album(_)),
+        Route::Photos | Route::Library(_) | Route::Album(_) | Route::Settings => s.route == route,
+    };
+    let is_open = s.preferences.has_sidebar;
+    let (fill, ink) = if is_current {
+        (p.accent.alpha(0.14), p.accent_text)
+    } else {
+        (p.side, p.ink)
+    };
+    let element = pressable(row().key(format!("go-{key}")), "link", label)
+        .a11y_selected(is_current)
+        .w_full()
+        .min_h(CONTROL)
+        .px(7.5)
+        .gap(10.0)
+        .items_center()
+        .radius(RADIUS)
+        .fill(fill)
+        .hover_fill(if is_current { fill } else { p.hover })
+        .child(icon.draw(ICON).color(ink))
+        .children(is_open.then(|| {
+            text(label)
+                .font(theme::BODY_STRONG)
+                .color(ink)
+                .truncate()
+                .grow(1.0)
+        }))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(route, tx));
+    if is_open {
+        element
+    } else {
+        element.help(label)
+    }
+}
+
+fn library_entry(s: &State, p: &Palette, library: &Library, is_open: bool) -> El {
+    let icon = match library.place {
+        Place::Folder(_) => Icon::Folder,
+        Place::Drive { .. } => Icon::Drive,
+    };
+    let key = format!("library-{}", library.id.0);
+    let is_offline = library.presence == Presence::Offline;
+    let element = entry(s, p, icon, &library.name, &key, Route::Library(library.id));
+    let note = is_open
+        .then(|| {
+            if is_offline {
+                return Some(
+                    text("Not connected")
+                        .font(theme::SMALL)
+                        .color(p.soft)
+                        .pl(34.0)
+                        .pb(6.0),
+                );
+            }
+            let progress_of = library.progress.as_ref()?;
+            let label = format!("{} of {}", progress_of.done, progress_of.total);
+            Some(
+                col()
+                    .w_full()
+                    .pl(34.0)
+                    .pr(10.0)
+                    .pb(8.0)
+                    .gap(6.0)
+                    .child(progress(
+                        p,
+                        "Import",
+                        share(progress_of.done, progress_of.total),
+                    ))
+                    .child(text(label).font(theme::tabular(theme::SMALL)).color(p.soft)),
+            )
+        })
+        .flatten();
+    col()
+        .w_full()
+        .child(if is_offline {
+            element.described_by("not-connected")
+        } else {
+            element
+        })
+        .children(note)
+}
+
+fn share(done: u64, total: u64) -> f32 {
+    let [done, total] =
+        [done, total].map(|count| float(usize::try_from(count).unwrap_or_default()));
+    if total > 0.0 { done / total } else { 0.0 }
+}

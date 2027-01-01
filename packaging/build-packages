@@ -1,3 +1,4 @@
+curl
 libgstreamer-plugins-base1.0-dev
 libheif-dev
 pkg-config

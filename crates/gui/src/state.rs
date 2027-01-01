@@ -1,0 +1,379 @@
+use std::collections::HashSet;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use blikk_core::client::Answer;
+use blikk_core::item::{Album, AlbumId, Item, ItemId, Library, LibraryId, Presence};
+use blikk_core::paths::Paths;
+use blikk_core::protocol::{Event, Request, Response};
+use blikk_core::timeline::Timeline;
+use rune::{FileDialogOptions, Tx, Waker};
+
+use crate::dialogs::Dialog;
+use crate::layout::{Layout, RowStep};
+use crate::link::Link;
+use crate::photos;
+use crate::pictures::Pictures;
+use crate::preferences::Preferences;
+use crate::scroll::Scroll;
+use crate::selection::Selection;
+use crate::shell::{self, MARGIN};
+use crate::viewer::Viewer;
+
+const TOAST_SECONDS: f64 = 5.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    Photos,
+    Library(LibraryId),
+    Albums,
+    Album(AlbumId),
+    Settings,
+}
+
+impl Route {
+    pub(crate) const fn has_photos(self) -> bool {
+        matches!(self, Self::Photos | Self::Library(_) | Self::Album(_))
+    }
+}
+
+pub(crate) struct Toast {
+    pub(crate) text: String,
+    until: f64,
+}
+
+pub(crate) struct State {
+    pub(crate) link: Link,
+    pub(crate) pictures: Option<Pictures>,
+    pub(crate) waker: Option<Waker>,
+    pub(crate) scale: f32,
+    paths: Paths,
+    pub(crate) preferences: Preferences,
+    pub(crate) is_loaded: bool,
+    pub(crate) timeline: Timeline,
+    pub(crate) libraries: Vec<Library>,
+    pub(crate) albums: Vec<Album>,
+    pub(crate) route: Route,
+    pub(crate) shown: Vec<Item>,
+    pub(crate) layout: Rc<Layout>,
+    pub(crate) scroll: Rc<Scroll>,
+    pub(crate) window: (f32, f32),
+    pub(crate) selection: Selection,
+    pub(crate) viewer: Option<Viewer>,
+    pub(crate) dialog: Option<Dialog>,
+    pub(crate) toast: Option<Toast>,
+}
+
+impl State {
+    pub(crate) fn new(
+        link: Link,
+        preferences: Preferences,
+        paths: Paths,
+        window: (f32, f32),
+    ) -> Self {
+        Self {
+            link,
+            pictures: None,
+            waker: None,
+            scale: 1.0,
+            paths,
+            preferences,
+            is_loaded: false,
+            timeline: Timeline::default(),
+            libraries: Vec::new(),
+            albums: Vec::new(),
+            route: Route::Photos,
+            shown: Vec::new(),
+            layout: Rc::default(),
+            scroll: Rc::default(),
+            window,
+            selection: Selection::default(),
+            viewer: None,
+            dialog: None,
+            toast: None,
+        }
+    }
+
+    pub(crate) fn equip(&mut self, waker: Waker) {
+        self.pictures = Some(Pictures::new(Waker::clone(&waker), self.paths.clone()));
+        self.waker = Some(waker);
+    }
+
+    pub(crate) fn receive(&mut self, event: Event, tx: &mut Tx) {
+        match event {
+            Event::Snapshot(snapshot) => {
+                self.timeline = Timeline::new(snapshot.items);
+                self.libraries = snapshot.libraries;
+                self.albums = snapshot.albums;
+                self.is_loaded = true;
+                tx.instant();
+            }
+            Event::Libraries(libraries) => {
+                let online = |libraries: &[Library]| -> Vec<_> {
+                    libraries
+                        .iter()
+                        .filter(|library| library.presence == Presence::Online)
+                        .map(|library| library.id)
+                        .collect()
+                };
+                let has_same_photos = online(&self.libraries) == online(&libraries);
+                self.libraries = libraries;
+                if has_same_photos && self.is_route_known() {
+                    return;
+                }
+            }
+            Event::Albums(albums) => {
+                self.albums = albums;
+                if !matches!(self.route, Route::Album(_)) {
+                    return;
+                }
+            }
+            Event::Items(change) => self.timeline.apply(change),
+        }
+        if !self.is_route_known() {
+            self.route = Route::Photos;
+        }
+        self.refresh(tx);
+    }
+
+    fn is_route_known(&self) -> bool {
+        match self.route {
+            Route::Photos | Route::Albums | Route::Settings => true,
+            Route::Library(library) => self.library(library).is_some(),
+            Route::Album(album) => self.album(album).is_some(),
+        }
+    }
+
+    pub(crate) fn library(&self, id: LibraryId) -> Option<&Library> {
+        self.libraries.iter().find(|library| library.id == id)
+    }
+
+    pub(crate) fn album(&self, id: AlbumId) -> Option<&Album> {
+        self.albums.iter().find(|album| album.id == id)
+    }
+
+    pub(crate) fn online(&self) -> HashSet<LibraryId> {
+        self.libraries
+            .iter()
+            .filter(|library| library.presence == Presence::Online)
+            .map(|library| library.id)
+            .collect()
+    }
+
+    pub(crate) fn hidden_by_drives(&self) -> Vec<(&Library, usize)> {
+        let members = self.route_members();
+        self.libraries
+            .iter()
+            .filter(|library| library.presence == Presence::Offline)
+            .filter(|library| match self.route {
+                Route::Library(shown) => shown == library.id,
+                Route::Photos | Route::Album(_) | Route::Albums | Route::Settings => true,
+            })
+            .map(|library| {
+                let hidden = self.timeline.items().iter().filter(|item| {
+                    item.library == library.id
+                        && members
+                            .as_ref()
+                            .is_none_or(|members| members.contains(&item.id))
+                });
+                (library, hidden.count())
+            })
+            .filter(|(_, hidden)| *hidden > 0)
+            .collect()
+    }
+
+    fn route_members(&self) -> Option<HashSet<ItemId>> {
+        let Route::Album(album) = self.route else {
+            return None;
+        };
+        let items = self.album(album).map(|album| album.items.as_slice());
+        Some(items.unwrap_or_default().iter().copied().collect())
+    }
+
+    fn refresh(&mut self, tx: &mut Tx) {
+        let held = self.held_item();
+        let online = self.online();
+        let members = self.route_members();
+        self.shown = if self.route.has_photos() {
+            self.timeline
+                .items()
+                .iter()
+                .filter(|item| online.contains(&item.library))
+                .filter(|item| match self.route {
+                    Route::Library(library) => item.library == library,
+                    Route::Photos | Route::Album(_) | Route::Albums | Route::Settings => members
+                        .as_ref()
+                        .is_none_or(|members| members.contains(&item.id)),
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.selection.keep_shown(&self.shown);
+        if let Some(viewer) = &self.viewer
+            && self.position(viewer.item).is_none()
+        {
+            self.close_viewer(tx);
+        }
+        self.arrange(held, tx);
+    }
+
+    fn arrange(&mut self, held: Option<(ItemId, f64)>, tx: &mut Tx) {
+        let width = shell::photos_width(self);
+        let layout = Layout::new(&self.shown, width, self.preferences.row_height());
+        self.layout = Rc::new(layout);
+        let content = f64::from(photos::heading_height(self) + MARGIN) + self.layout.height;
+        self.scroll
+            .arrange(&self.layout, content - f64::from(self.window.1));
+        if let Some((item, below)) = held
+            && let Some(row) = self
+                .position(item)
+                .and_then(|index| self.layout.row_of(index))
+                .and_then(|index| self.layout.rows.get(index))
+        {
+            let top = f64::from(photos::heading_height(self)) + row.top + below;
+            self.scroll.jump(top, tx);
+        }
+        tx.instant();
+    }
+
+    fn held_item(&self) -> Option<(ItemId, f64)> {
+        let into = self.scroll.offset() - f64::from(photos::heading_height(self));
+        if into <= 0.0 {
+            return None;
+        }
+        let index = self.layout.first_item_at(into)?;
+        let row = self.layout.rows.get(self.layout.row_of(index)?)?;
+        let item = self.shown.get(index)?;
+        Some((item.id, into - row.top))
+    }
+
+    pub(crate) fn first_in_view(&self) -> Option<&Item> {
+        let into = self.scroll.offset() - f64::from(photos::heading_height(self));
+        self.shown.get(self.layout.first_item_at(into.max(0.0))?)
+    }
+
+    pub(crate) fn position(&self, item: ItemId) -> Option<usize> {
+        self.shown.iter().position(|shown| shown.id == item)
+    }
+
+    pub(crate) fn resize(&mut self, width: f32, height: f32, tx: &mut Tx) {
+        let scale = tx.scale();
+        if (self.window, self.scale) != ((width, height), scale) {
+            self.window = (width, height);
+            self.scale = scale;
+            self.arrange(self.held_item(), tx);
+        }
+    }
+
+    pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) {
+        self.preferences.toggle_sidebar();
+        self.arrange(self.held_item(), tx);
+    }
+
+    pub(crate) fn set_row_height_step(&mut self, step: usize, tx: &mut Tx) {
+        if self.preferences.set_row_height_step(step) {
+            self.arrange(self.held_item(), tx);
+        }
+    }
+
+    pub(crate) fn go_to(&mut self, route: Route, tx: &mut Tx) {
+        if self.route == route {
+            tx.scroll_to(crate::scroll::TIMELINE, 0.0, 0.0);
+            return;
+        }
+        self.route = route;
+        self.selection.clear();
+        self.layout = Rc::default();
+        self.scroll = Rc::default();
+        self.refresh(tx);
+    }
+
+    pub(crate) fn press_item(&mut self, item: ItemId, tx: &mut Tx) {
+        if tx.mods().shift {
+            self.selection.extend_to(&self.shown, item);
+        } else if tx.mods().ctrl || !self.selection.is_empty() {
+            self.selection.toggle(item);
+        } else {
+            self.open_viewer(item, tx);
+        }
+    }
+
+    pub(crate) fn item_beside(&self, item: ItemId, step: RowStep) -> Option<&Item> {
+        let index = self.position(item)?;
+        self.shown.get(self.layout.item_beside(index, step)?)
+    }
+
+    pub(crate) fn ask(
+        &self,
+        request: Request,
+        on_done: impl FnOnce(&mut Self, Response, &mut Tx) + Send + 'static,
+    ) {
+        self.link
+            .send(request, |state, answer: Answer, tx| match answer {
+                Ok(response) => on_done(state, response, tx),
+                Err(error) => state.toast(sentence(&error), tx),
+            });
+    }
+
+    pub(crate) fn toast(&mut self, text: impl Into<String>, tx: &mut Tx) {
+        let until = tx.clock() + TOAST_SECONDS;
+        self.toast = Some(Toast {
+            text: text.into(),
+            until,
+        });
+        tx.wake_after(Duration::from_secs_f64(TOAST_SECONDS));
+    }
+
+    pub(crate) fn choose_library(tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Choose a folder with photos".to_owned(),
+            ..FileDialogOptions::default()
+        };
+        tx.open_folder(options, |state: &mut Self, answer, tx| match answer {
+            Ok(Some(folder)) => state.add_library(&folder),
+            Ok(None) => {}
+            Err(error) => state.toast(error.to_string(), tx),
+        });
+    }
+
+    pub(crate) fn add_library(&self, folder: &Path) {
+        let name = folder
+            .file_name()
+            .map_or_else(|| "Photos".to_owned(), |name| name.to_string_lossy().into());
+        let request = Request::AddLibrary {
+            name,
+            folder: folder.to_owned(),
+        };
+        self.ask(request, |state, _, tx| {
+            if state.route == Route::Settings {
+                state.toast("The folder was added", tx);
+            }
+        });
+    }
+
+    pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let is_over = self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.until <= clock);
+        if is_over {
+            self.toast = None;
+        }
+        let has_photo = self.pictures.as_ref().is_some_and(Pictures::has_arrivals);
+        let viewer_changed = self
+            .viewer
+            .as_mut()
+            .is_some_and(|viewer| viewer.poll(clock, tx));
+        is_over || has_photo || viewer_changed
+    }
+}
+
+pub(crate) fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}

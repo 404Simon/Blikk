@@ -1,0 +1,233 @@
+mod bench;
+
+use blikk_core::item::{AlbumId, ItemId, Presence, Progress, Thumbnail};
+use blikk_core::protocol::{Event, Request, Response, Snapshot};
+use blikk_core::timeline::Change;
+use rune::{Key, Mods, PhysicalInput};
+
+use crate::state::Route;
+use crate::{MIN_SIZE, SIZE};
+use bench::{Bench, album, library, photo, photos, snapshot};
+
+const SIZES: [(f32, f32); 3] = [MIN_SIZE, SIZE, (2560.0, 1440.0)];
+
+fn usual(count: i64, per_day: i64) -> Bench {
+    Bench::new(SIZE, true, snapshot(photos(count, per_day)))
+}
+
+fn with_drive(presence: Presence) -> Snapshot {
+    let mut items = photos(6, 3);
+    items.extend((7..=9).map(|id| photo(id, 2, 0)));
+    Snapshot {
+        libraries: vec![library(1, Presence::Online), library(2, presence)],
+        albums: vec![album(1, &[2, 8])],
+        items,
+    }
+}
+
+#[test]
+fn every_screen_is_accessible_and_fits_the_window() {
+    let mut problems = Vec::new();
+    for size in SIZES {
+        for dark in [false, true] {
+            let mut bench = Bench::new(size, dark, with_drive(Presence::Offline));
+            let mut check = |bench: &mut Bench, what: &str| {
+                let found = bench.problems(size.0);
+                problems.extend(
+                    found
+                        .into_iter()
+                        .map(|problem| format!("{what} at {size:?}, dark {dark}: {problem}")),
+                );
+            };
+            check(&mut bench, "photos");
+            bench.click("check-1");
+            check(&mut bench, "selection");
+            bench.click("add-to-album");
+            check(&mut bench, "album choice");
+            bench.click("choose-new");
+            check(&mut bench, "new album");
+            bench.press(Key::Escape);
+            bench.click("go-albums");
+            check(&mut bench, "albums");
+            bench.click("album-1");
+            check(&mut bench, "album");
+            bench.click("go-settings");
+            check(&mut bench, "settings");
+            bench.click("go-photos");
+            bench.click("toggle-sidebar");
+            check(&mut bench, "without labels");
+            bench.press(Key::Escape);
+            bench.click("photo-2");
+            bench.answer_open();
+            check(&mut bench, "viewer");
+            bench.click("viewer-info");
+            check(&mut bench, "information");
+
+            let empty = Snapshot {
+                libraries: Vec::new(),
+                albums: Vec::new(),
+                items: Vec::new(),
+            };
+            check(&mut Bench::new(size, dark, empty), "welcome");
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn the_viewer_goes_through_the_photos_and_back() {
+    let mut bench = usual(9, 3);
+
+    bench.click("photo-4");
+    let asked = [(); 3].map(|()| bench.answer_open());
+    assert_eq!(asked, [4, 5, 3].map(ItemId));
+
+    bench.press(Key::Right);
+    bench.press(Key::Right);
+    assert!(bench.has("viewed-6"));
+    bench.press(Key::Left);
+    assert!(bench.has("viewed-5"));
+
+    bench.press(Key::Escape);
+    assert!(!bench.has("viewer"));
+    assert!(bench.element("photo-5").is_some_and(|photo| photo.focused));
+}
+
+#[test]
+fn a_photo_that_cannot_be_opened_says_why() {
+    let mut bench = usual(1, 1);
+
+    bench.click("photo-1");
+    bench.request();
+    bench.answer(Err("connect the drive to open this photo".to_owned()));
+
+    assert!(bench.shows("Connect the drive to open this photo"));
+}
+
+#[test]
+fn selected_photos_become_an_album_in_the_order_they_are_shown() {
+    let mut bench = usual(9, 3);
+
+    bench.click("check-7");
+    bench
+        .rt
+        .physical_input(PhysicalInput::Modifiers(Mods::SHIFT));
+    bench.click("photo-5");
+    bench
+        .rt
+        .physical_input(PhysicalInput::Modifiers(Mods::default()));
+    assert!(bench.shows("3 selected"));
+    bench.click("add-to-album");
+    bench.click("choose-new");
+    bench.write("Lake");
+    bench.press(Key::Enter);
+
+    let items = [5, 6, 7].map(ItemId).to_vec();
+    let name = "Lake".to_owned();
+    assert_eq!(bench.request(), Request::CreateAlbum { name, items });
+    bench.tell(Event::Albums(vec![album(4, &[5, 6, 7])]));
+    bench.answer(Ok(Response::AlbumCreated(AlbumId(4))));
+    assert_eq!(bench.rt.state.route, Route::Album(AlbumId(4)));
+    assert!(bench.has("photo-6"));
+    assert!(!bench.has("photo-1"));
+}
+
+#[test]
+fn a_day_is_selected_at_once() {
+    let mut bench = usual(9, 3);
+
+    bench.click("select-day-4");
+    assert!(bench.shows("3 selected"));
+    bench.click("select-day-4");
+    assert!(!bench.has("selection-bar"));
+}
+
+#[test]
+fn an_unplugged_drive_hides_its_photos_and_asks_for_it() {
+    let mut bench = Bench::new(SIZE, true, with_drive(Presence::Online));
+    assert!(bench.has("photo-8"));
+    bench.click("photo-8");
+
+    let libraries = with_drive(Presence::Offline).libraries;
+    bench.tell(Event::Libraries(libraries));
+
+    assert!(!bench.has("viewer"));
+    assert!(!bench.has("photo-8"));
+    assert!(bench.has("photo-2"));
+    assert!(bench.shows("Plug in “Library 2” to see 3 items more"));
+
+    bench.click("go-albums");
+    bench.click("album-1");
+    assert!(bench.shows("Plug in “Library 2” to see 1 item more"));
+}
+
+#[test]
+fn photos_keep_their_place_when_others_arrive_or_the_window_changes() {
+    let mut bench = usual(3000, 7);
+    bench.rt.update(|state, tx| state.scroll.jump(9000.0, tx));
+    bench.settle();
+    let first = bench.rt.state.first_in_view().unwrap().id;
+    let key = format!("photo-{}", first.0);
+    let top = bench.element(&key).unwrap().rect[1];
+
+    bench.tell(Event::Items(Change {
+        upserted: (5000..5040).map(|id| photo(id, 1, -1)).collect(),
+        removed: Vec::new(),
+    }));
+    assert!((bench.element(&key).unwrap().rect[1] - top).abs() < 1.0);
+
+    bench.click("toggle-sidebar");
+    let [_, moved, _, height] = bench.element(&key).unwrap().rect;
+    assert!(moved + height > 0.0 && moved < SIZE.1 / 2.0, "{moved}");
+}
+
+#[test]
+fn the_scrubber_jumps_through_the_years() {
+    let mut bench = usual(4000, 2);
+
+    let [x, y, width, height] = bench.element("scrubber").unwrap().rect;
+    bench.rt.pointer_move(x + width / 2.0, y + 30.0);
+    bench.rt.pointer_down(x + width / 2.0, y + 30.0);
+    bench.rt.pointer_move(x + width / 2.0, y + height);
+    bench.rt.pointer_up(x + width / 2.0, y + height);
+    bench.settle();
+
+    assert!(bench.has("photo-4000"));
+    assert!(!bench.has("photo-1"));
+}
+
+#[test]
+fn arrow_keys_walk_through_the_grid() {
+    let mut bench = usual(40, 40);
+    bench.press(Key::Down);
+    bench.press(Key::Right);
+    assert!(bench.element("photo-2").is_some_and(|photo| photo.focused));
+    bench.press(Key::Down);
+    bench.press(Key::Up);
+    assert!(bench.element("photo-2").is_some_and(|photo| photo.focused));
+    bench.press(Key::Enter);
+    assert!(bench.has("viewed-2"));
+}
+
+#[test]
+fn an_import_shows_how_far_it_is() {
+    let mut importing = snapshot(photos(3, 3));
+    for item in &mut importing.items {
+        item.thumbnail = Thumbnail::Pending;
+    }
+    importing.libraries[0].progress = Some(Progress {
+        done: 120,
+        total: 480,
+    });
+    let bench = Bench::new(SIZE, true, importing);
+
+    assert!(bench.shows("120 of 480"));
+    assert!(bench.has("photo-1"));
+}
+
+#[test]
+fn a_huge_library_only_builds_what_is_visible() {
+    let bench = usual(100_000, 9);
+
+    assert!(bench.rt.elements().len() < 1500);
+}

@@ -48,7 +48,7 @@ impl Client {
         Self::over(stream, listener)
     }
 
-    fn over(stream: UnixStream, mut listener: impl Listener) -> io::Result<Self> {
+    pub fn over(stream: UnixStream, mut listener: impl Listener) -> io::Result<Self> {
         let hello = Hello {
             version: VERSION.to_owned(),
         };
