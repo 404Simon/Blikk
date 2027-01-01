@@ -1,0 +1,145 @@
+use std::fs::File;
+use std::io::{BufRead, BufReader, Cursor, Read, Seek};
+use std::path::Path;
+
+use blikk_core::item::Size;
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgb, RgbImage};
+
+use crate::{Known, Result, heif, jpeg, motion, raw, time};
+
+enum Format {
+    Jpeg,
+    Heif,
+    Raw,
+    Other,
+}
+
+const SNIFFED: u64 = 32;
+const BACKGROUND: u8 = 255;
+
+fn format(path: &Path) -> Result<Format> {
+    let mut start = Vec::new();
+    File::open(path)?.take(SNIFFED).read_to_end(&mut start)?;
+    if heif::is_heif(&start) {
+        return Ok(Format::Heif);
+    }
+    if raw::is_raw(path) {
+        return Ok(Format::Raw);
+    }
+    Ok(match image::guess_format(&start) {
+        Ok(ImageFormat::Jpeg) => Format::Jpeg,
+        _ => Format::Other,
+    })
+}
+
+pub(crate) fn inspect(path: &Path) -> Result<Known> {
+    Ok(match format(path)? {
+        Format::Jpeg => {
+            let file = File::open(path)?;
+            let bytes = file.metadata()?.len();
+            let header = jpeg::header(BufReader::new(file))?;
+            Known {
+                size: header.size,
+                taken: time::photographed(&mut BufReader::new(File::open(path)?)),
+                milliseconds: None,
+                motion: header
+                    .xmp
+                    .and_then(|xmp| motion::start(&xmp, bytes))
+                    .filter(|start| motion::is_video_at(path, *start)),
+            }
+        }
+        Format::Raw => {
+            let preview = raw::preview(path)?;
+            let header = jpeg::header(preview.as_slice())?;
+            Known {
+                size: header.size,
+                taken: time::photographed(&mut Cursor::new(preview))
+                    .or_else(|| time::photographed(&mut BufReader::new(File::open(path).ok()?))),
+                milliseconds: None,
+                motion: None,
+            }
+        }
+        Format::Heif => Known {
+            size: heif::size(path)?,
+            taken: time::photographed(&mut BufReader::new(File::open(path)?)),
+            milliseconds: None,
+            motion: None,
+        },
+        Format::Other => {
+            let mut decoder = ImageReader::open(path)?
+                .with_guessed_format()?
+                .into_decoder()?;
+            let (width, height) = decoder.dimensions();
+            let orientation = decoder.orientation()?;
+            Known {
+                size: turned(Size { width, height }, orientation),
+                taken: time::photographed(&mut BufReader::new(File::open(path)?)),
+                milliseconds: None,
+                motion: None,
+            }
+        }
+    })
+}
+
+pub(crate) fn load(path: &Path, edge: Option<u32>) -> Result<RgbImage> {
+    match format(path)? {
+        Format::Jpeg => load_jpeg(BufReader::new(File::open(path)?), edge),
+        Format::Raw => load_jpeg(Cursor::new(raw::preview(path)?), edge),
+        Format::Heif => heif::load(path),
+        Format::Other => {
+            let mut decoder = ImageReader::open(path)?
+                .with_guessed_format()?
+                .into_decoder()?;
+            let orientation = decoder.orientation()?;
+            let mut picture = DynamicImage::from_decoder(decoder)?;
+            picture.apply_orientation(orientation);
+            Ok(flatten(picture))
+        }
+    }
+}
+
+fn load_jpeg(mut reader: impl BufRead + Seek, edge: Option<u32>) -> Result<RgbImage> {
+    if let Some(picture) = jpeg::load(&mut reader, edge)? {
+        return Ok(picture);
+    }
+    reader.rewind()?;
+    let mut decoder = image::codecs::jpeg::JpegDecoder::new(reader)?;
+    let orientation = decoder.orientation()?;
+    let mut picture = DynamicImage::from_decoder(decoder)?;
+    picture.apply_orientation(orientation);
+    Ok(picture.into_rgb8())
+}
+
+pub(crate) const fn turned(size: Size, orientation: Orientation) -> Size {
+    match orientation {
+        Orientation::NoTransforms
+        | Orientation::Rotate180
+        | Orientation::FlipHorizontal
+        | Orientation::FlipVertical => size,
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => Size {
+            width: size.height,
+            height: size.width,
+        },
+    }
+}
+
+pub(crate) fn flatten(picture: DynamicImage) -> RgbImage {
+    if !picture.color().has_alpha() {
+        return picture.into_rgb8();
+    }
+    let picture = picture.into_rgba8();
+    RgbImage::from_fn(picture.width(), picture.height(), |x, y| {
+        let [red, green, blue, alpha] = picture.get_pixel(x, y).0;
+        Rgb([red, green, blue].map(|channel| over_background(channel, alpha)))
+    })
+}
+
+fn over_background(channel: u8, alpha: u8) -> u8 {
+    let mixed =
+        u16::from(channel) * u16::from(alpha) + u16::from(BACKGROUND) * u16::from(u8::MAX - alpha);
+    u8::try_from(mixed / u16::from(u8::MAX)).unwrap_or(u8::MAX)
+}

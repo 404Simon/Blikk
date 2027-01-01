@@ -4,7 +4,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use blikk_core::item::{
-    Album, AlbumId, Item, ItemId, Kind, LibraryId, LocalTime, Place, Size, Thumbnail,
+    Album, AlbumId, Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Size, Thumbnail,
 };
 use blikk_core::timeline::Change;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -43,14 +43,6 @@ pub struct Job {
     pub id: ItemId,
     pub path: PathBuf,
     pub stamp: Stamp,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Inspection {
-    pub taken: LocalTime,
-    pub size: Option<Size>,
-    pub milliseconds: Option<u32>,
-    pub motion: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

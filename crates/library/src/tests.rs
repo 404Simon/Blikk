@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use crate::reconcile::reconcile;
 use crate::scan::scan;
-use crate::store::{Inspection, Store};
-use blikk_core::item::{Item, ItemId, Kind, LibraryId, LocalTime, Place, Size};
+use crate::store::Store;
+use blikk_core::item::{Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Size};
 use blikk_core::timeline::Timeline;
 use proptest::prelude::*;
 use tempfile::TempDir;

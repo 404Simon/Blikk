@@ -1,0 +1,26 @@
+[package]
+name = "blikk-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+blikk-core.workspace = true
+gstreamer.workspace = true
+gstreamer-app.workspace = true
+image.workspace = true
+jiff.workspace = true
+jpeg-decoder.workspace = true
+kamadak-exif.workspace = true
+libheif-rs.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

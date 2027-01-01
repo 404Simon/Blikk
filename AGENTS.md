@@ -6,6 +6,7 @@ A photo and video viewer for Linux desktops. A service indexes libraries, the ap
 
 - `crates/core`: types, the socket protocol and its client, and the paths on disk.
 - `crates/library`: scans folders and keeps the index in SQLite.
+- `crates/media`: reads dates and sizes and draws thumbnails of photos, RAW files and videos.
 
 ## Rules
 

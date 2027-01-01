@@ -1,0 +1,260 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "these tests create their own pictures"
+)]
+
+use std::path::{Path, PathBuf};
+
+use blikk_core::item::{LocalTime, Size};
+use gstreamer::prelude::*;
+use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+use jiff::tz::TimeZone;
+use proptest::prelude::*;
+use tempfile::TempDir;
+
+use crate::{draw_thumbnail, extract_motion, inspect, raw};
+
+const TURNED_LEFT: u8 = 6;
+
+fn picture(width: u32, height: u32) -> RgbImage {
+    RgbImage::from_fn(width, height, |x, _| {
+        if x < width / 2 {
+            Rgb([220, 20, 20])
+        } else {
+            Rgb([20, 20, 220])
+        }
+    })
+}
+
+fn jpeg(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    picture(width, height)
+        .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Jpeg)
+        .unwrap();
+    bytes
+}
+
+fn segment(content: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(content.len() + 2).unwrap();
+    [&[0xff, 0xe1], length.to_be_bytes().as_slice(), content].concat()
+}
+
+fn with_segment(jpeg: &[u8], content: &[u8]) -> Vec<u8> {
+    [&jpeg[..2], &segment(content), &jpeg[2..]].concat()
+}
+
+fn entry(tag: u16, kind: u16, count: u32, value: [u8; 4]) -> Vec<u8> {
+    [
+        tag.to_le_bytes().as_slice(),
+        &kind.to_le_bytes(),
+        &count.to_le_bytes(),
+        &value,
+    ]
+    .concat()
+}
+
+fn exif(orientation: u8, taken: &str) -> Vec<u8> {
+    let taken = format!("{taken}\0");
+    let count = u32::try_from(taken.len()).unwrap();
+    [
+        b"Exif\0\0II*\0\x08\0\0\0\x02\0".as_slice(),
+        &entry(0x0112, 3, 1, [orientation, 0, 0, 0]),
+        &entry(0x8769, 4, 1, 38_u32.to_le_bytes()),
+        &[0; 4],
+        &[1, 0],
+        &entry(0x9003, 2, count, 56_u32.to_le_bytes()),
+        &[0; 4],
+        taken.as_bytes(),
+    ]
+    .concat()
+}
+
+fn local(year: i16, month: i8, day: i8, hour: i8) -> LocalTime {
+    let taken = jiff::civil::date(year, month, day).at(hour, 0, 0, 0);
+    LocalTime(
+        taken
+            .to_zoned(TimeZone::UTC)
+            .unwrap()
+            .timestamp()
+            .as_second(),
+    )
+}
+
+struct Folder(TempDir);
+
+impl Folder {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn thumbnail(&self, path: &Path) -> RgbImage {
+        let target = self.0.path().join("cache/thumbnail.jpg");
+        draw_thumbnail(path, &target).unwrap();
+        image::open(target).unwrap().into_rgb8()
+    }
+
+    fn video(&self, name: &str, muxer: &str) -> PathBuf {
+        gstreamer::init().unwrap();
+        let path = self.0.path().join(name);
+        let pipeline = gstreamer::parse::launch(&format!(
+            "videotestsrc num-buffers=60 pattern=red ! video/x-raw,width=320,height=180,framerate=30/1
+             ! jpegenc ! {muxer} ! filesink location=\"{}\"",
+            path.display()
+        ))
+        .unwrap();
+        pipeline.set_state(gstreamer::State::Playing).unwrap();
+        let ended = pipeline.bus().unwrap().timed_pop_filtered(
+            gstreamer::ClockTime::from_seconds(20),
+            &[gstreamer::MessageType::Eos, gstreamer::MessageType::Error],
+        );
+        pipeline.set_state(gstreamer::State::Null).unwrap();
+        assert_eq!(ended.unwrap().type_(), gstreamer::MessageType::Eos);
+        path
+    }
+}
+
+fn is_close(Rgb(actual): Rgb<u8>, expected: [u8; 3]) -> bool {
+    actual
+        .iter()
+        .zip(expected)
+        .all(|(actual, expected)| actual.abs_diff(expected) < 25)
+}
+
+#[test]
+fn a_photo_has_its_capture_date_and_its_upright_size() {
+    let folder = Folder::new();
+    let bytes = with_segment(&jpeg(80, 40), &exif(TURNED_LEFT, "2024:05:17 13:00:00"));
+    let inspection = inspect(&folder.write("a.jpg", &bytes)).unwrap();
+
+    assert_eq!(inspection.taken, local(2024, 5, 17, 13));
+    assert_eq!(
+        inspection.size,
+        Some(Size {
+            width: 40,
+            height: 80
+        })
+    );
+}
+
+#[test]
+fn a_thumbnail_is_small_and_upright() {
+    let folder = Folder::new();
+    let bytes = with_segment(&jpeg(4000, 2000), &exif(TURNED_LEFT, "2024:05:17 13:00:00"));
+    let thumbnail = folder.thumbnail(&folder.write("a.jpg", &bytes));
+
+    assert_eq!(thumbnail.dimensions(), (256, 512));
+    assert!(is_close(*thumbnail.get_pixel(128, 20), [220, 20, 20]));
+    assert!(is_close(*thumbnail.get_pixel(128, 490), [20, 20, 220]));
+}
+
+#[test]
+fn a_small_picture_is_not_enlarged() {
+    let folder = Folder::new();
+
+    let thumbnail = folder.thumbnail(&folder.write("a.jpg", &jpeg(60, 30)));
+
+    assert_eq!(thumbnail.dimensions(), (60, 30));
+}
+
+#[test]
+fn a_transparent_picture_gets_a_white_background() {
+    let folder = Folder::new();
+    let path = folder.0.path().join("a.png");
+    DynamicImage::from(RgbaImage::from_pixel(30, 30, Rgba([0, 0, 0, 0])))
+        .save(&path)
+        .unwrap();
+
+    let thumbnail = folder.thumbnail(&path);
+
+    assert!(is_close(*thumbnail.get_pixel(15, 15), [255, 255, 255]));
+}
+
+#[test]
+fn a_raw_file_shows_its_embedded_photo() {
+    let folder = Folder::new();
+    let embedded = with_segment(&jpeg(600, 400), &exif(1, "2023:01:02 03:00:00"));
+    let length = u32::try_from(embedded.len()).unwrap();
+    let bytes = [
+        b"IIU\0\x08\0\0\0\x01\0".as_slice(),
+        &entry(0x002e, 7, length, 26_u32.to_le_bytes()),
+        &[0; 4],
+        &embedded,
+    ]
+    .concat();
+    let path = folder.write("P1.RW2", &bytes);
+
+    let inspection = inspect(&path).unwrap();
+    assert_eq!(inspection.taken, local(2023, 1, 2, 3));
+    assert_eq!(folder.thumbnail(&path).dimensions(), (512, 341));
+}
+
+#[test]
+fn a_motion_photo_gives_its_clip_back() {
+    let folder = Folder::new();
+    let clip = b"\0\0\0\x18ftypmp42 and the rest of the clip";
+    let xmp = format!(
+        "http://ns.adobe.com/xap/1.0/\0<Container:Item Item:Semantic=\"MotionPhoto\" Item:Length=\"{}\"/>",
+        clip.len()
+    );
+    let photo = with_segment(&jpeg(80, 40), xmp.as_bytes());
+    let path = folder.write("a.MP.jpg", &[photo.as_slice(), clip].concat());
+
+    let start = inspect(&path).unwrap().motion.unwrap();
+    let target = folder.0.path().join("clip.mp4");
+    extract_motion(&path, start, &target).unwrap();
+
+    assert_eq!(std::fs::read(target).unwrap(), clip);
+}
+
+#[test]
+fn a_video_has_a_length_a_size_and_a_poster() {
+    let folder = Folder::new();
+    for (name, muxer) in [
+        ("a.mov", "qtmux"),
+        ("a.mkv", "matroskamux"),
+        ("a.avi", "avimux"),
+    ] {
+        let path = folder.video(name, muxer);
+        let inspection = inspect(&path).unwrap();
+
+        assert_eq!(
+            inspection.size,
+            Some(Size {
+                width: 320,
+                height: 180
+            })
+        );
+        let milliseconds = inspection.milliseconds.unwrap();
+        assert!((1_900..=2_100).contains(&milliseconds), "{name}");
+        assert!(is_close(
+            *folder.thumbnail(&path).get_pixel(160, 90),
+            [255, 0, 0]
+        ));
+    }
+}
+
+#[test]
+fn a_broken_file_has_no_size_and_no_thumbnail() {
+    let folder = Folder::new();
+    for name in ["a.jpg", "a.png", "a.heic", "a.rw2", "a.mp4"] {
+        let path = folder.write(name, b"not a picture");
+        assert_eq!(inspect(&path).unwrap().size, None);
+        assert!(draw_thumbnail(&path, &folder.0.path().join("thumbnail.jpg")).is_err());
+    }
+}
+
+proptest! {
+    #[test]
+    fn any_bytes_are_safe_to_read_as_a_raw_file(
+        start in prop::sample::select(vec![b"II*\0\x08\0\0\0".to_vec(), b"MM\0*\0\0\0\x08".to_vec(), b"FUJIFILMCCD-RAW".to_vec()]),
+        rest in prop::collection::vec(any::<u8>(), 0..400),
+    ) {
+        raw::largest_jpeg(&[start, rest].concat());
+    }
+}

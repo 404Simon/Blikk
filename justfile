@@ -8,7 +8,7 @@ format:
     cargo fmt --all -- --check
 
 lint:
-    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy --target-dir target/lint --workspace --all-targets --locked -- -D warnings
 
 test:
     cargo nextest run --workspace --locked
