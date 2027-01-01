@@ -17,6 +17,11 @@ const VIDEOS: [&str; 10] = [
     "mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "mts", "m2ts", "mpg",
 ];
 
+pub fn kind(path: &Path) -> String {
+    let extension = path.extension().unwrap_or_default();
+    extension.to_string_lossy().to_ascii_uppercase()
+}
+
 impl Class {
     pub fn of(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();

@@ -14,25 +14,37 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
+use blikk_core::frame;
 use blikk_core::import::LeftOut;
 use proptest::prelude::*;
 use tempfile::TempDir;
 
 use crate::confine;
 use crate::drive::Drive;
-use crate::process::{Address, Opening, Remote, run};
+use crate::process::{Address, Importer, Opening, Order, Remote, Report, run};
 use crate::shelf::{Placing, Shelf, UNFINISHED};
 use crate::source::{Error, Listing, Result, Source, SourceFile};
 
 const TAKEN: Duration = Duration::from_secs(1_700_000_000);
 
 #[derive(Default)]
-struct Phone {
+struct Fake {
     files: BTreeMap<PathBuf, Vec<u8>>,
     unplugged_after: Option<usize>,
+    unlocked_after: u32,
 }
 
-impl Source for Phone {
+impl Source for Fake {
+    fn is_locked(&mut self) -> Result<bool> {
+        let is_locked = self.unlocked_after > 0;
+        self.unlocked_after = self.unlocked_after.saturating_sub(1);
+        Ok(is_locked)
+    }
+
+    fn preview(&mut self, file: &SourceFile) -> Result<Vec<u8>> {
+        Ok(self.files[&file.path].clone())
+    }
+
     fn list(&mut self, _: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {
         Ok(Listing {
             files: self.files.keys().map(|path| self.file(path)).collect(),
@@ -63,14 +75,14 @@ impl Source for Phone {
     }
 }
 
-impl Phone {
+impl Fake {
     fn with(files: &[(&str, &str)]) -> Self {
         let files = files
             .iter()
             .map(|(path, content)| (path.into(), content.as_bytes().to_vec()));
         Self {
             files: files.collect(),
-            unplugged_after: None,
+            ..Self::default()
         }
     }
 
@@ -83,10 +95,10 @@ impl Phone {
     }
 }
 
-struct Library(TempDir);
+pub(crate) struct Library(TempDir);
 
 impl Library {
-    fn with(files: &[(&str, &str)]) -> Self {
+    pub(crate) fn with(files: &[(&str, &str)]) -> Self {
         let library = Self(tempfile::tempdir().unwrap());
         for (path, content) in files {
             let path = library.0.path().join(path);
@@ -96,7 +108,7 @@ impl Library {
         library
     }
 
-    fn contents(&self) -> BTreeMap<String, String> {
+    pub(crate) fn contents(&self) -> BTreeMap<String, String> {
         let mut contents = BTreeMap::new();
         let mut folders = vec![self.0.path().to_owned()];
         while let Some(folder) = folders.pop() {
@@ -114,7 +126,7 @@ impl Library {
         contents
     }
 
-    fn import(&self, phone: &mut Phone, folder: &str, twins: &[&str]) -> Result<Vec<PathBuf>> {
+    fn import(&self, phone: &mut Fake, folder: &str, twins: &[&str]) -> Result<Vec<PathBuf>> {
         let mut importer = Shelf::open(self.0.path())?;
         let files: Vec<_> = phone.files.keys().cloned().collect();
         let mut placing = Vec::new();
@@ -130,7 +142,7 @@ impl Library {
     }
 }
 
-fn contents(files: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(crate) fn contents(files: &[(&str, &str)]) -> BTreeMap<String, String> {
     files
         .iter()
         .map(|(path, content)| ((*path).to_owned(), (*content).to_owned()))
@@ -140,7 +152,7 @@ fn contents(files: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[test]
 fn a_photo_arrives_in_a_new_folder_with_its_date() {
     let library = Library::with(&[]);
-    let mut phone = Phone::with(&[("DCIM/a.jpg", "sea")]);
+    let mut phone = Fake::with(&[("DCIM/a.jpg", "sea")]);
 
     let places = library.import(&mut phone, "2024/2024-05-17", &[]).unwrap();
 
@@ -156,7 +168,7 @@ fn a_photo_arrives_in_a_new_folder_with_its_date() {
 #[test]
 fn another_photo_with_the_same_name_is_never_replaced() {
     let library = Library::with(&[("trip/a.jpg", "old"), ("trip/a (2).jpg", "older")]);
-    let mut phone = Phone::with(&[("a.jpg", "new")]);
+    let mut phone = Fake::with(&[("a.jpg", "new")]);
 
     let places = library.import(&mut phone, "trip", &[]).unwrap();
 
@@ -170,10 +182,10 @@ fn a_photo_that_is_already_there_is_not_added_again() {
     let before = [("trip/a.jpg", "sea"), ("best/Lake.JPG", "lake")];
     let library = Library::with(&before);
 
-    let same_name = library.import(&mut Phone::with(&[("a.jpg", "sea")]), "trip", &[]);
+    let same_name = library.import(&mut Fake::with(&[("a.jpg", "sea")]), "trip", &[]);
     assert_eq!(same_name.unwrap(), [Path::new("trip/a.jpg")]);
 
-    let mut renamed = Phone::with(&[("b.jpg", "lake")]);
+    let mut renamed = Fake::with(&[("b.jpg", "lake")]);
     let twin = library.import(&mut renamed, "trip", &["best/Lake.JPG"]);
     assert_eq!(twin.unwrap(), [Path::new("best/Lake.JPG")]);
     assert_eq!(library.contents(), contents(&before));
@@ -184,7 +196,7 @@ fn a_file_of_the_same_size_is_not_mistaken_for_a_copy() {
     let library = Library::with(&[("best/Lake.JPG", "lake")]);
 
     let places = library.import(
-        &mut Phone::with(&[("b.jpg", "pond")]),
+        &mut Fake::with(&[("b.jpg", "pond")]),
         "trip",
         &["best/Lake.JPG"],
     );
@@ -195,7 +207,7 @@ fn a_file_of_the_same_size_is_not_mistaken_for_a_copy() {
 #[test]
 fn a_photo_and_its_clip_keep_the_same_name() {
     let library = Library::with(&[("trip/a.heic", "other")]);
-    let mut live = Phone::with(&[("a.heic", "photo"), ("a.MOV", "clip")]);
+    let mut live = Fake::with(&[("a.heic", "photo"), ("a.MOV", "clip")]);
 
     library.import(&mut live, "trip", &[]).unwrap();
 
@@ -210,7 +222,7 @@ fn a_photo_and_its_clip_keep_the_same_name() {
 #[test]
 fn a_missing_clip_joins_the_photo_that_was_renamed() {
     let library = Library::with(&[("best/Lake.heic", "photo")]);
-    let mut live = Phone::with(&[("a.heic", "photo"), ("a.mov", "clip")]);
+    let mut live = Fake::with(&[("a.heic", "photo"), ("a.mov", "clip")]);
 
     library
         .import(&mut live, "trip", &["best/Lake.heic"])
@@ -223,7 +235,7 @@ fn a_missing_clip_joins_the_photo_that_was_renamed() {
 #[test]
 fn an_unplugged_phone_leaves_nothing_behind() {
     let library = Library::with(&[]);
-    let mut phone = Phone::with(&[("a.jpg", "a long photo")]);
+    let mut phone = Fake::with(&[("a.jpg", "a long photo")]);
     phone.unplugged_after = Some(2);
 
     let error = library.import(&mut phone, "trip", &[]).unwrap_err();
@@ -236,7 +248,7 @@ fn an_unplugged_phone_leaves_nothing_behind() {
 fn a_file_that_grew_or_shrank_is_refused() {
     for listed in [2, 4] {
         let library = Library::with(&[]);
-        let mut phone = Phone::with(&[("a.jpg", "sea")]);
+        let mut phone = Fake::with(&[("a.jpg", "sea")]);
         let mut file = phone.file(Path::new("a.jpg"));
         file.bytes = listed;
 
@@ -275,7 +287,7 @@ fn nothing_is_added_through_a_link() {
         };
         symlink(&target, library.0.path().join("trip")).unwrap();
         for folder in ["trip", "trip/day"] {
-            let mut phone = Phone::with(&[("a.jpg", "sea")]);
+            let mut phone = Fake::with(&[("a.jpg", "sea")]);
             assert!(library.import(&mut phone, folder, &[]).is_err());
         }
         assert_eq!(fs::read_dir(target).unwrap().count(), 1);
@@ -287,7 +299,7 @@ fn a_foreign_file_in_the_way_of_a_copy_is_left_alone() {
     let library = Library::with(&[("a.jpg", "old")]);
     let unfinished = Shelf::prepare(library.0.path()).unwrap();
     symlink("../a.jpg", unfinished.join("blikk-part-0.jpg")).unwrap();
-    let mut phone = Phone::with(&[("b.jpg", "new")]);
+    let mut phone = Fake::with(&[("b.jpg", "new")]);
 
     library.import(&mut phone, "trip", &[]).unwrap();
 
@@ -341,7 +353,7 @@ fn two_imports_into_one_library_do_not_mix() {
 fn a_folder_outside_the_library_is_refused() {
     let library = Library::with(&[]);
     for folder in ["..", "a/../../b", "/tmp"] {
-        let mut phone = Phone::with(&[("a.jpg", "sea")]);
+        let mut phone = Fake::with(&[("a.jpg", "sea")]);
         assert!(library.import(&mut phone, folder, &[]).is_err(), "{folder}");
     }
 }
@@ -381,18 +393,22 @@ fn the_kernel_only_lets_an_import_add_files() {
     assert_eq!(library.contents(), contents(&expected));
 }
 
-struct Desk {
+pub(crate) struct Desk {
     remote: Option<Remote<UnixStream, UnixStream>>,
     importer: JoinHandle<io::Result<()>>,
 }
 
 impl Desk {
     fn open(card: &Library, library: &Library) -> Self {
+        Self::at(Address::Drive(card.0.path().to_owned()), library)
+    }
+
+    pub(crate) fn at(address: Address, library: &Library) -> Self {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let input = theirs.try_clone().unwrap();
         let importer = thread::spawn(move || run(input, theirs));
         let opening = Opening {
-            address: Address::Drive(card.0.path().to_owned()),
+            address,
             library: library.0.path().to_owned(),
         };
         let orders = ours.try_clone().unwrap();
@@ -402,11 +418,11 @@ impl Desk {
         }
     }
 
-    fn remote(&mut self) -> &mut Remote<UnixStream, UnixStream> {
+    pub(crate) fn remote(&mut self) -> &mut Remote<UnixStream, UnixStream> {
         self.remote.as_mut().unwrap()
     }
 
-    fn close(mut self) {
+    pub(crate) fn close(mut self) {
         drop(self.remote.take());
         self.importer.join().unwrap().unwrap();
     }
@@ -497,7 +513,7 @@ proptest! {
         let twins: Vec<_> = before.keys().map(String::as_str).collect();
 
         for (path, content) in &photos {
-            let mut phone = Phone::with(&[(path, content)]);
+            let mut phone = Fake::with(&[(path, content)]);
             let places = library.import(&mut phone, "x", &twins).unwrap();
             let place = places[0].display().to_string();
             prop_assert_eq!(&library.contents()[&place], content);
@@ -509,4 +525,29 @@ proptest! {
         }
         prop_assert!(after.len() <= before.len() + photos.len());
     }
+}
+
+#[test]
+fn a_locked_phone_is_waited_for() {
+    let library = Library::with(&[]);
+    let shelf = Shelf::open(library.0.path()).unwrap();
+    let (mut ours, theirs) = UnixStream::pair().unwrap();
+    let output = theirs.try_clone().unwrap();
+    let process = thread::spawn(move || {
+        let phone = Fake {
+            unlocked_after: 2,
+            ..Fake::default()
+        };
+        let source = Box::new(phone);
+        Importer { source, shelf }.serve(theirs, output)
+    });
+
+    frame::write(&mut ours, &Order::Unlock).unwrap();
+    let waiting: Option<Report> = frame::read(&mut ours).unwrap();
+    let unlocked: Option<Report> = frame::read(&mut ours).unwrap();
+    assert_eq!(waiting, Some(Report::Progress(0)));
+    assert_eq!(unlocked, Some(Report::Unlocked));
+
+    drop(ours);
+    process.join().unwrap().unwrap();
 }

@@ -4,7 +4,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::class::Class;
+use crate::class::{Class, kind};
 use crate::reconcile::{Found, Stamp};
 use crate::scope::Scopes;
 
@@ -99,13 +99,11 @@ impl Walk<'_> {
         }
         let path = folder.join(name);
         match entry.file_type() {
-            Ok(kind) if kind.is_dir() => self.folder(&path),
-            Ok(kind) if kind.is_file() && Class::of(&path).is_none() => {
-                let extension = path.extension().unwrap_or_default();
-                let extension = extension.to_string_lossy().to_ascii_uppercase();
-                *self.scan.others.entry(extension).or_default() += 1;
+            Ok(entry_kind) if entry_kind.is_dir() => self.folder(&path),
+            Ok(entry_kind) if entry_kind.is_file() && Class::of(&path).is_none() => {
+                *self.scan.others.entry(kind(&path)).or_default() += 1;
             }
-            Ok(kind) if kind.is_file() => match entry.metadata() {
+            Ok(entry_kind) if entry_kind.is_file() => match entry.metadata() {
                 Ok(metadata) => {
                     let stamp = self.stamp(&metadata);
                     self.scan.found.push(Found { path, stamp });

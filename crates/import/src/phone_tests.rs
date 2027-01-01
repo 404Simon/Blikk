@@ -1,0 +1,279 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "these tests act as the owner of a phone"
+)]
+
+use std::fs;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use blikk_core::fingerprint::Fingerprint;
+use mtp_rs::mtp::UtcOffset;
+use mtp_rs::virtual_device::{
+    VirtualDeviceConfig, VirtualStorageConfig, force_operation_wedge, register_virtual_device,
+    rekey_virtual_object, unregister_virtual_device,
+};
+use tempfile::TempDir;
+
+use crate::phone::Phone;
+use crate::process::Address;
+use crate::shelf::Placing;
+use crate::source::{Error, Source, SourceFile};
+use crate::tests::{Desk, Library, contents};
+
+const TAKEN: Duration = Duration::from_secs(1_700_000_000);
+
+struct Emulated {
+    storage: TempDir,
+    serial: &'static str,
+    location: u64,
+}
+
+impl Emulated {
+    fn new(serial: &'static str, files: &[(&str, &[u8])]) -> Self {
+        Self::configured(serial, files, |_| {})
+    }
+
+    fn configured(
+        serial: &'static str,
+        files: &[(&str, &[u8])],
+        configure: impl FnOnce(&mut VirtualDeviceConfig),
+    ) -> Self {
+        let storage = tempfile::tempdir().unwrap();
+        for (path, content) in files {
+            let path = storage.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, content).unwrap();
+            let file = fs::File::options().append(true).open(&path).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + TAKEN).unwrap();
+        }
+        let internal = VirtualStorageConfig {
+            description: "Internal storage".to_owned(),
+            capacity: 1 << 40,
+            backing_dir: storage.path().to_owned(),
+            read_only: true,
+        };
+        Self::with(serial, storage, vec![internal], configure)
+    }
+
+    fn with(
+        serial: &'static str,
+        storage: TempDir,
+        storages: Vec<VirtualStorageConfig>,
+        configure: impl FnOnce(&mut VirtualDeviceConfig),
+    ) -> Self {
+        let mut config = VirtualDeviceConfig {
+            serial: serial.to_owned(),
+            storages,
+            dates_include_offset: true,
+            ..VirtualDeviceConfig::default()
+        };
+        configure(&mut config);
+        let device = register_virtual_device(&config);
+        Self {
+            storage,
+            serial,
+            location: device.location_id,
+        }
+    }
+
+    fn open(&self) -> Phone {
+        let mut phone = Phone::open(self.location).unwrap();
+        assert!(!phone.is_locked().unwrap());
+        phone
+    }
+}
+
+impl Drop for Emulated {
+    fn drop(&mut self) {
+        unregister_virtual_device(self.location);
+    }
+}
+
+fn list(phone: &mut Phone) -> Vec<SourceFile> {
+    let mut files = phone.list(&mut |_| Ok(())).unwrap().files;
+    files.sort_by(|one, other| one.path.cmp(&other.path));
+    files
+}
+
+fn read(phone: &mut Phone, file: &SourceFile) -> Result<Vec<u8>, Error> {
+    let mut content = Vec::new();
+    phone.read(file, &mut |bytes| {
+        content.extend(bytes);
+        Ok(())
+    })?;
+    Ok(content)
+}
+
+#[test]
+fn a_phone_lists_its_photos_and_names_the_rest() {
+    let emulated = Emulated::new(
+        "lists",
+        &[
+            ("DCIM/Camera/a.jpg", b"sea"),
+            ("Pictures/b.HEIC", b"lake"),
+            ("DCIM/.thumbnails/c.jpg", b"small"),
+            ("Android/data/app/d.jpg", b"private"),
+            ("Android/media/chat/e.mp4", b"film"),
+            ("Music/f.mp3", b"song"),
+        ],
+    );
+    let mut phone = emulated.open();
+    let listing = phone.list(&mut |_| Ok(())).unwrap();
+    let mut paths: Vec<_> = listing.files.iter().map(|file| file.path.clone()).collect();
+    paths.sort();
+
+    assert_eq!(
+        paths,
+        [
+            "Internal storage/Android/media/chat/e.mp4",
+            "Internal storage/DCIM/Camera/a.jpg",
+            "Internal storage/Pictures/b.HEIC",
+        ]
+        .map(PathBuf::from)
+    );
+    assert_eq!(listing.left_out.kinds, [("MP3".to_owned(), 1)].into());
+    let taken = i64::try_from(TAKEN.as_nanos()).unwrap();
+    assert!(
+        listing
+            .files
+            .iter()
+            .all(|file| file.modified == Some(taken))
+    );
+}
+
+#[test]
+fn a_file_arrives_whole_with_the_same_fingerprint() {
+    let content: Vec<_> = (0_u32..3_000_000).flat_map(u32::to_le_bytes).collect();
+    let emulated = Emulated::new("whole", &[("DCIM/a.mp4", &content), ("DCIM/b.jpg", b"")]);
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+
+    for (file, content) in files.iter().zip([content.as_slice(), b""]) {
+        assert!(read(&mut phone, file).unwrap() == content);
+        let on_disk = fs::File::open(
+            emulated
+                .storage
+                .path()
+                .join("DCIM")
+                .join(file.path.file_name().unwrap()),
+        );
+        let expected = Fingerprint::of_file(&on_disk.unwrap()).unwrap();
+        assert_eq!(phone.fingerprint(file).unwrap(), expected);
+    }
+}
+
+#[test]
+fn a_stopped_copy_leaves_the_phone_usable() {
+    let content = vec![7; 30_000_000];
+    let emulated = Emulated::new("stopped", &[("a.mp4", &content), ("b.jpg", b"sea")]);
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+
+    let stopped = phone.read(&files[0], &mut |_| Err(Error::Cancelled));
+    assert!(matches!(stopped, Err(Error::Cancelled)));
+    assert_eq!(read(&mut phone, &files[1]).unwrap(), b"sea");
+}
+
+#[test]
+fn a_photo_is_found_again_when_the_phone_renumbers_its_files() {
+    let emulated = Emulated::new("renumbered", &[("DCIM/Camera/a.jpg", b"sea")]);
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+    rekey_virtual_object(emulated.serial, Path::new("DCIM/Camera/a.jpg")).unwrap();
+
+    assert_eq!(read(&mut phone, &files[0]).unwrap(), b"sea");
+    assert_eq!(phone.preview(&files[0]).unwrap(), b"sea");
+}
+
+#[test]
+fn a_photo_that_was_edited_on_the_phone_is_refused() {
+    let emulated = Emulated::new("edited", &[("a.jpg", b"sea")]);
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+    fs::write(emulated.storage.path().join("a.jpg"), b"sky").unwrap();
+
+    assert!(matches!(read(&mut phone, &files[0]), Err(Error::Changed)));
+}
+
+#[test]
+fn two_storages_with_one_name_stay_apart() {
+    let storage = tempfile::tempdir().unwrap();
+    let storages = ["one", "two"].map(|name| {
+        let folder = storage.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.jpg"), name).unwrap();
+        VirtualStorageConfig {
+            description: "SD card".to_owned(),
+            capacity: 1 << 30,
+            backing_dir: folder,
+            read_only: true,
+        }
+    });
+    let emulated = Emulated::with("storages", storage, storages.into(), |_| {});
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+
+    let read: Vec<_> = files
+        .iter()
+        .map(|file| read(&mut phone, file).unwrap())
+        .collect();
+    assert_eq!(files.len(), 2);
+    assert!(read.contains(&b"one".to_vec()) && read.contains(&b"two".to_vec()));
+}
+
+#[test]
+fn a_time_without_a_zone_is_the_one_on_the_clock_here() {
+    let here = jiff::tz::TimeZone::system()
+        .to_offset(jiff::Timestamp::new(i64::try_from(TAKEN.as_secs()).unwrap(), 0).unwrap());
+    let minutes = i16::try_from(here.seconds() / 60).unwrap();
+    let emulated = Emulated::configured("zoneless", &[("a.jpg", b"sea")], |config| {
+        config.utc_offset = UtcOffset::from_minutes(minutes).unwrap();
+        config.dates_include_offset = false;
+    });
+    let taken = i64::try_from(TAKEN.as_nanos()).unwrap();
+
+    assert_eq!(list(&mut emulated.open())[0].modified, Some(taken));
+}
+
+#[test]
+fn a_phone_that_stops_answering_ends_the_import() {
+    let emulated = Emulated::new("wedged", &[("a.jpg", b"sea")]);
+    let mut phone = emulated.open();
+    assert!(force_operation_wedge(emulated.serial));
+
+    let error = phone.list(&mut |_| Ok(())).unwrap_err();
+    assert!(matches!(error, Error::Unresponsive) && error.ends_the_import());
+}
+
+#[test]
+fn a_missing_phone_is_disconnected() {
+    assert!(matches!(Phone::open(1), Err(Error::Disconnected)));
+}
+
+#[test]
+fn a_phone_is_imported_by_a_confined_process() {
+    let emulated = Emulated::new("confined", &[("DCIM/a.jpg", b"sea")]);
+    let library = Library::with(&[]);
+    let mut desk = Desk::at(
+        Address::Phone {
+            location: emulated.location,
+        },
+        &library,
+    );
+    let on_progress = &mut |_| ControlFlow::Continue(());
+    desk.remote().wait_until_unlocked(on_progress).unwrap();
+    let files = desk.remote().list(on_progress).unwrap().files;
+    assert_eq!(desk.remote().preview(files[0].clone()).unwrap(), b"sea");
+    let fetched = desk.remote().fetch(files, on_progress).unwrap();
+    let placing = Placing {
+        fetched: fetched[0].clone(),
+        name: "a.jpg".into(),
+        twins: Vec::new(),
+    };
+    desk.remote().place(vec![placing], "trip".into()).unwrap();
+
+    desk.close();
+    assert_eq!(library.contents(), contents(&[("trip/a.jpg", "sea")]));
+}

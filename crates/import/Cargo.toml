@@ -11,13 +11,17 @@ publish.workspace = true
 blikk-core.workspace = true
 blikk-library.workspace = true
 crossbeam-channel.workspace = true
+futures-executor.workspace = true
+jiff.workspace = true
 landlock.workspace = true
+mtp-rs.workspace = true
 rustix.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+mtp-rs = { workspace = true, features = ["virtual-device"] }
 proptest.workspace = true
 tempfile.workspace = true
 

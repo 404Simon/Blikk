@@ -12,6 +12,12 @@ pub enum Error {
     Cancelled,
     #[error("the device was disconnected")]
     Disconnected,
+    #[error("another program is using it, close it there first")]
+    InUse,
+    #[error("this computer does not let Blikk use it")]
+    Forbidden,
+    #[error("the device stopped answering, disconnect it and try again")]
+    Unresponsive,
     #[error("could not read it: {0}")]
     Unreadable(String),
     #[error("it changed while it was copied")]
@@ -49,7 +55,12 @@ impl Error {
 
     pub(crate) fn ends_the_import(&self) -> bool {
         match self {
-            Self::Disconnected | Self::Busy | Self::Full => true,
+            Self::Disconnected
+            | Self::InUse
+            | Self::Forbidden
+            | Self::Unresponsive
+            | Self::Busy
+            | Self::Full => true,
             Self::Unwritable(error) => !matches!(
                 error.kind(),
                 io::ErrorKind::InvalidInput
@@ -91,6 +102,7 @@ pub struct Listing {
 }
 
 pub trait Source {
+    fn is_locked(&mut self) -> Result<bool>;
     fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing>;
     fn read(
         &mut self,
@@ -98,4 +110,5 @@ pub trait Source {
         on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()>;
     fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint>;
+    fn preview(&mut self, file: &SourceFile) -> Result<Vec<u8>>;
 }

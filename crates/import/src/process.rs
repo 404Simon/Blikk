@@ -14,16 +14,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::confine;
 use crate::drive::Drive;
+use crate::phone::Phone;
 use crate::shelf::{Placing, Shelf};
 use crate::source::{Error, Listing, Result, Source, SourceFile};
 
 pub const COMMAND: &str = "import";
 const DEVICES: &str = "/dev";
+const ASK_AGAIN_AFTER: Duration = Duration::from_millis(500);
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Address {
     Drive(#[serde(with = "blikk_core::raw")] PathBuf),
+    Phone { location: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,8 +38,10 @@ pub struct Opening {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Order {
+    Unlock,
     List,
     Compare(Vec<SourceFile>),
+    Preview(SourceFile),
     Fetch(Vec<SourceFile>),
     Place {
         files: Vec<Placing>,
@@ -49,9 +54,11 @@ pub enum Order {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Report {
     Progress(u64),
+    Unlocked,
     Opened,
     Listed(Listing),
     Compared(Vec<Option<Fingerprint>>),
+    Previewed(Vec<u8>),
     Fetched(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
     Placed(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
     Failed(Failure),
@@ -78,29 +85,18 @@ pub fn run(mut input: impl Read + Send + 'static, mut output: impl Write) -> io:
     let Some(opening) = frame::read::<Opening>(&mut input)? else {
         return Ok(());
     };
-    let mut importer = match open(&opening) {
+    let importer = match open(&opening) {
         Ok(importer) => importer,
         Err(error) => return frame::write(&mut output, &Report::Failed(Failure::from(&error))),
     };
     frame::write(&mut output, &Report::Opened)?;
-    let (orders, is_cancelled) = listen(input);
-    for order in orders {
-        let mut reporter = Reporter {
-            output: &mut output,
-            is_cancelled: &is_cancelled,
-            last: Instant::now(),
-        };
-        let report = importer
-            .obey(order, &mut reporter)
-            .unwrap_or_else(|error| Report::Failed(Failure::from(&error)));
-        frame::write(&mut output, &report)?;
-    }
-    importer.shelf.discard().map_err(io::Error::other)
+    importer.serve(input, output)
 }
 
 fn open(opening: &Opening) -> Result<Importer> {
     let source: Box<dyn Source> = match &opening.address {
         Address::Drive(root) => Box::new(Drive::new(root.clone())),
+        Address::Phone { location } => Box::new(Phone::open(*location)?),
     };
     let unfinished = Shelf::prepare(&opening.library)?;
     let status = confine::to_adding(&opening.library, &[&unfinished, Path::new(DEVICES)])
@@ -152,16 +148,44 @@ impl<W: Write> Reporter<'_, W> {
     }
 }
 
-struct Importer {
-    source: Box<dyn Source>,
-    shelf: Shelf,
+pub(crate) struct Importer {
+    pub(crate) source: Box<dyn Source>,
+    pub(crate) shelf: Shelf,
 }
 
 impl Importer {
+    pub(crate) fn serve(
+        mut self,
+        input: impl Read + Send + 'static,
+        mut output: impl Write,
+    ) -> io::Result<()> {
+        let (orders, is_cancelled) = listen(input);
+        for order in orders {
+            let mut reporter = Reporter {
+                output: &mut output,
+                is_cancelled: &is_cancelled,
+                last: Instant::now(),
+            };
+            let report = self
+                .obey(order, &mut reporter)
+                .unwrap_or_else(|error| Report::Failed(Failure::from(&error)));
+            frame::write(&mut output, &report)?;
+        }
+        self.shelf.discard().map_err(io::Error::other)
+    }
+
     fn obey(&mut self, order: Order, reporter: &mut Reporter<impl Write>) -> Result<Report> {
         match order {
+            Order::Unlock => {
+                while self.source.is_locked()? {
+                    reporter.progress(0)?;
+                    thread::sleep(ASK_AGAIN_AFTER);
+                }
+                Ok(Report::Unlocked)
+            }
             Order::List => self.list(reporter),
             Order::Compare(files) => self.compare(&files, reporter),
+            Order::Preview(file) => self.source.preview(&file).map(Report::Previewed),
             Order::Fetch(files) => {
                 let fetched = self.fetch(&files, reporter);
                 if fetched.is_err() {
@@ -237,6 +261,21 @@ impl<R: Read, W: Write> Remote<R, W> {
             return Err(unexpected());
         };
         Ok(remote)
+    }
+
+    pub fn wait_until_unlocked(&mut self, on_progress: &mut OnProgress) -> Answer<()> {
+        let Report::Unlocked = self.ask(&Order::Unlock, on_progress)? else {
+            return Err(unexpected());
+        };
+        Ok(())
+    }
+
+    pub fn preview(&mut self, file: SourceFile) -> Answer<Vec<u8>> {
+        let order = Order::Preview(file);
+        let Report::Previewed(bytes) = self.ask(&order, &mut |_| ControlFlow::Continue(()))? else {
+            return Err(unexpected());
+        };
+        Ok(bytes)
     }
 
     pub fn list(&mut self, on_progress: &mut OnProgress) -> Answer<Listing> {

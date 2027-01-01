@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::PathBuf;
 
@@ -30,6 +30,10 @@ impl Drive {
 }
 
 impl Source for Drive {
+    fn is_locked(&mut self) -> Result<bool> {
+        Ok(false)
+    }
+
     fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {
         let scan = scan(&self.root, &Scopes::everything()).map_err(|error| self.explain(&error))?;
         if !self.root.is_dir() {
@@ -82,5 +86,9 @@ impl Source for Drive {
         File::open(self.root.join(&file.path))
             .and_then(|file| Fingerprint::of_file(&file))
             .map_err(|error| self.explain(&error))
+    }
+
+    fn preview(&mut self, file: &SourceFile) -> Result<Vec<u8>> {
+        fs::read(self.root.join(&file.path)).map_err(|error| self.explain(&error))
     }
 }
