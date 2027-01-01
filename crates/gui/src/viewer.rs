@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::mem;
 use std::path::Path;
 use std::time::Duration;
 
@@ -38,16 +39,39 @@ struct Clip {
     is_motion: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sound {
+    volume: f32,
+    pub(crate) is_muted: bool,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            is_muted: false,
+        }
+    }
+}
+
+impl Sound {
+    fn apply(self, player: &Player) {
+        player.set_volume(self.volume);
+        player.set_muted(self.is_muted);
+    }
+}
+
 pub(crate) struct Viewer {
     pub(crate) item: ItemId,
     opened: HashMap<ItemId, Result<Opened, String>>,
-    camera: Camera,
+    pub(crate) camera: Camera,
+    dragged: [f32; 2],
     scale: Live<f32>,
     offset: Live<[f32; 2]>,
     clip: Option<Clip>,
     seeking: Option<f64>,
-    volume: f32,
-    is_muted: bool,
+    pub(crate) sound: Sound,
+    is_held: bool,
     has_info: bool,
     controls_until: Option<f64>,
     needs_detail: bool,
@@ -55,17 +79,18 @@ pub(crate) struct Viewer {
 }
 
 impl Viewer {
-    fn new(item: ItemId, waker: Option<Waker>, clock: f64) -> Self {
+    fn new(item: ItemId, sound: Sound, waker: Option<Waker>, clock: f64) -> Self {
         Self {
             item,
             opened: HashMap::new(),
             camera: Camera::default(),
+            dragged: [0.0, 0.0],
             scale: Live::new(1.0),
             offset: Live::new([0.0, 0.0]),
             clip: None,
             seeking: None,
-            volume: 1.0,
-            is_muted: false,
+            sound,
+            is_held: false,
             has_info: false,
             controls_until: Some(clock + REST_SECONDS),
             needs_detail: false,
@@ -85,6 +110,7 @@ impl Viewer {
         self.offset.snap([0.0, 0.0]);
         self.clip = None;
         self.seeking = None;
+        self.is_held = false;
         self.needs_detail = false;
     }
 
@@ -93,14 +119,18 @@ impl Viewer {
         if let Some(waker) = &self.waker {
             player.set_waker(Waker::clone(waker));
         }
-        player.set_volume(self.volume);
-        player.set_muted(self.is_muted);
+        self.sound.apply(&player);
         player.play();
         self.clip = Some(Clip {
             seen: (player.state(), 0.0),
             player,
             is_motion,
         });
+    }
+
+    fn hold(&mut self, phase: Phase, tx: &mut Tx) {
+        self.is_held = phase != Phase::Up;
+        self.show_controls(tx);
     }
 
     fn show_controls(&mut self, tx: &mut Tx) -> bool {
@@ -126,22 +156,25 @@ impl Viewer {
             }
         }
         let is_resting = self.controls_until.is_some_and(|until| clock >= until);
-        if is_resting && !self.has_info {
+        if is_resting && !self.has_info && !self.is_held {
             self.controls_until = None;
             changed = true;
         }
         changed
     }
 
-    pub(crate) const fn toggle_info(&mut self) {
-        self.has_info = !self.has_info;
+    pub(crate) fn set_sound(&mut self, sound: Sound) {
+        self.sound = sound;
+        if let Some(clip) = &self.clip {
+            sound.apply(&clip.player);
+        }
     }
 
     pub(crate) fn toggle_sound(&mut self) {
-        self.is_muted = !self.is_muted;
-        if let Some(clip) = &self.clip {
-            clip.player.set_muted(self.is_muted);
-        }
+        self.set_sound(Sound {
+            is_muted: !self.sound.is_muted,
+            ..self.sound
+        });
     }
 
     pub(crate) fn seek_by(&self, steps: f64) -> bool {
@@ -178,7 +211,12 @@ impl Viewer {
 
 impl State {
     pub(crate) fn open_viewer(&mut self, item: ItemId, tx: &mut Tx) {
-        self.viewer = Some(Viewer::new(item, self.waker.clone(), tx.clock()));
+        self.viewer = Some(Viewer::new(
+            item,
+            self.sound,
+            self.waker.clone(),
+            tx.clock(),
+        ));
         tx.wake_after(Duration::from_secs_f64(REST_SECONDS));
         self.load_viewed(tx);
     }
@@ -188,8 +226,9 @@ impl State {
             if let Some(pictures) = &self.pictures {
                 pictures.forget_photos();
             }
+            self.sound = viewer.sound;
             tx.set_full_screen(false);
-            tx.focus_and_reveal(crate::photos::item_key(viewer.item), false);
+            self.reveal(viewer.item, tx);
         }
     }
 
@@ -253,19 +292,9 @@ impl State {
     }
 
     pub(crate) fn zoom(&mut self, change: impl FnOnce(Camera, &Frame) -> Camera, tx: &mut Tx) {
-        let Some(item) = self.beside_viewed(0) else {
+        let Some((viewer, frame)) = self.framed() else {
             return;
         };
-        let (kind, size) = (item.kind, item.size);
-        let scale = tx.scale();
-        let window = self.window;
-        let Some(viewer) = &mut self.viewer else {
-            return;
-        };
-        if matches!(kind, Kind::Video { .. }) {
-            return;
-        }
-        let frame = frame(viewer, size, window, scale);
         let camera = change(viewer.camera, &frame);
         let was_zoomed = viewer.camera.is_zoomed();
         viewer.look(camera);
@@ -274,6 +303,31 @@ impl State {
             tx.live_only();
         }
         viewer.needs_detail = needs_detail;
+    }
+
+    pub(crate) fn toggle_info(&mut self) {
+        if let Some(viewer) = &mut self.viewer {
+            viewer.has_info = !viewer.has_info;
+        }
+        self.keep_in_view();
+    }
+
+    pub(crate) fn keep_in_view(&mut self) {
+        if let Some((viewer, frame)) = self.framed() {
+            viewer.look(viewer.camera.within(&frame));
+        }
+    }
+
+    fn framed(&mut self) -> Option<(&mut Viewer, Frame)> {
+        let item = self.beside_viewed(0)?;
+        let (kind, size) = (item.kind, item.size);
+        let (window, scale) = (self.window, self.scale);
+        let viewer = self.viewer.as_mut()?;
+        if matches!(kind, Kind::Video { .. }) {
+            return None;
+        }
+        let frame = frame(viewer, size, window, scale);
+        Some((viewer, frame))
     }
 }
 
@@ -358,12 +412,12 @@ fn stage(
         let detail = match opened {
             Some(Ok(opened)) if !matches!(item.kind, Kind::Video { .. }) => {
                 let pixels = [s.window.0, s.window.1].map(|side| side * s.scale);
-                let fitted = pictures.fitted(&opened.display, pixels);
                 let whole = viewer
                     .needs_detail
                     .then(|| pictures.whole(&opened.display))
                     .filter(rune::Image::is_ready);
-                whole.or_else(|| fitted.is_ready().then_some(fitted))
+                let fitted = pictures.fitted(&opened.display, pixels);
+                whole.or(fitted)
             }
             _ => None,
         };
@@ -404,7 +458,7 @@ fn stage(
         })
         .on_wheel(move |s: &mut State, wheel: WheelEvent, tx: &mut Tx| {
             let at = [wheel.x - width / 2.0, wheel.y - height / 2.0];
-            let factor = (-wheel.dy / WHEEL_STEP).exp();
+            let factor = (wheel.dy / WHEEL_STEP).exp();
             s.zoom(|camera, frame| camera.zoom_by(factor, at, frame), tx);
             true
         })
@@ -417,6 +471,11 @@ fn stage(
             true
         })
         .on_drag(move |s: &mut State, drag: &mut Drag, tx: &mut Tx| {
+            let Some(viewer) = &mut s.viewer else {
+                return;
+            };
+            let travel = [drag.dx, drag.dy];
+            let [x, y] = mem::replace(&mut viewer.dragged, travel);
             if drag.phase == Phase::Down && drag.clicks == 2 {
                 let at = [drag.x - width / 2.0, drag.y - height / 2.0];
                 s.zoom(
@@ -427,7 +486,7 @@ fn stage(
                     tx,
                 );
             } else if drag.phase == Phase::Move {
-                let by = [drag.dx, drag.dy];
+                let by = [drag.dx - x, drag.dy - y];
                 s.zoom(|camera, frame| camera.pan(by, frame), tx);
             }
         })
@@ -511,11 +570,7 @@ fn top_bar(viewer: &Viewer, item: &Item, width: f32) -> El {
             icon_button(INK, "viewer-info", Icon::Info, "Information")
                 .help_keys(["I"])
                 .expanded(viewer.has_info)
-                .on_press(|s: &mut State| {
-                    if let Some(viewer) = &mut s.viewer {
-                        viewer.toggle_info();
-                    }
-                }),
+                .on_press(State::toggle_info),
         )
         .child(
             icon_button(INK, "viewer-full-screen", Icon::FullScreen, "Full screen")
@@ -578,7 +633,7 @@ fn player_bar(viewer: &Viewer, player: &Player, kind: Kind, width: f32) -> El {
     } else {
         (Icon::Play, "Play")
     };
-    let (sound, sound_label) = if viewer.is_muted {
+    let (sound, sound_label) = if viewer.sound.is_muted {
         (Icon::Mute, "Turn sound on")
     } else {
         (Icon::Volume, "Mute")
@@ -616,7 +671,7 @@ fn player_bar(viewer: &Viewer, player: &Player, kind: Kind, width: f32) -> El {
                         viewer.seek_by(f64::from(steps));
                     }
                 })
-                .on_drag(|s: &mut State, drag: &mut Drag, _: &mut Tx| seek(s, drag)),
+                .on_drag(|s: &mut State, drag: &mut Drag, tx: &mut Tx| seek(s, drag, tx)),
         )
         .child(
             text(times)
@@ -633,14 +688,17 @@ fn player_bar(viewer: &Viewer, player: &Player, kind: Kind, width: f32) -> El {
                 }),
         )
         .child(
-            slider("volume", "Volume", viewer.volume)
+            slider("volume", "Volume", viewer.sound.volume)
                 .w(96.0)
                 .on_step(|s: &mut State, steps, _| {
                     let step = if steps > 0 { 0.1 } else { -0.1 };
                     set_volume(s, |volume| volume + step);
                 })
-                .on_drag(|s: &mut State, drag: &mut Drag, _: &mut Tx| {
+                .on_drag(|s: &mut State, drag: &mut Drag, tx: &mut Tx| {
                     let share = share_at(drag);
+                    if let Some(viewer) = &mut s.viewer {
+                        viewer.hold(drag.phase, tx);
+                    }
                     set_volume(s, |_| share);
                 }),
         )
@@ -650,14 +708,18 @@ fn share_at(drag: &Drag) -> f32 {
     ((drag.x - KNOB / 2.0) / (drag.w - KNOB).max(1.0)).clamp(0.0, 1.0)
 }
 
-fn seek(s: &mut State, drag: &Drag) {
+fn seek(s: &mut State, drag: &Drag, tx: &mut Tx) {
     let Some(viewer) = &mut s.viewer else {
         return;
     };
+    viewer.hold(drag.phase, tx);
     let Some(clip) = &viewer.clip else {
         return;
     };
-    let to = f64::from(share_at(drag)) * clip.player.duration().unwrap_or(0.0);
+    let Some(length) = clip.player.duration() else {
+        return;
+    };
+    let to = f64::from(share_at(drag)) * length;
     if drag.phase == Phase::Up {
         viewer.seeking = None;
         clip.player.seek(to);
@@ -671,12 +733,11 @@ fn set_volume(s: &mut State, change: impl FnOnce(f32) -> f32) {
     let Some(viewer) = &mut s.viewer else {
         return;
     };
-    viewer.volume = change(viewer.volume).clamp(0.0, 1.0);
-    viewer.is_muted = viewer.volume == 0.0;
-    if let Some(clip) = &viewer.clip {
-        clip.player.set_volume(viewer.volume);
-        clip.player.set_muted(viewer.is_muted);
-    }
+    let volume = change(viewer.sound.volume).clamp(0.0, 1.0);
+    viewer.set_sound(Sound {
+        volume,
+        is_muted: volume == 0.0,
+    });
 }
 
 fn slider(key: &str, label: &str, share: f32) -> El {

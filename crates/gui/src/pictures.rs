@@ -7,7 +7,7 @@ use blikk_core::item::{Item, ItemId, Thumbnail};
 use blikk_core::paths::Paths;
 use rune::{GpuBudget, Image, ImageCache, ImageLimits, SurfaceFit, Waker};
 
-const THUMBNAILS: usize = 1000;
+const THUMBNAILS: usize = 3000;
 const PHOTOS: usize = 5;
 const LARGE: f32 = 512.0;
 const SMALL: f32 = 256.0;
@@ -66,11 +66,24 @@ impl Pictures {
         Picture::Shown(image)
     }
 
-    pub(crate) fn fitted(&self, path: &Path, pixels: [f32; 2]) -> Image {
+    pub(crate) fn fitted(&self, path: &Path, pixels: [f32; 2]) -> Option<Image> {
         let key = (path.to_owned(), pixels.map(f32::to_bits));
-        self.photos.borrow_mut().get_or_load(key, || {
-            self.expect(self.cache.file_resized(path, pixels, 1.0, SurfaceFit::Fit))
-        })
+        let mut photos = self.photos.borrow_mut();
+        let mut others = photos.images.iter().filter(|((known, _), _)| known == path);
+        if photos.images.contains_key(&key) || !others.any(|(_, (image, _))| is_loading(image)) {
+            let image = photos.get_or_load(key, || {
+                self.expect(self.cache.file_resized(path, pixels, 1.0, SurfaceFit::Fit))
+            });
+            if image.is_ready() {
+                return Some(image);
+            }
+        }
+        photos
+            .images
+            .iter()
+            .filter(|((known, _), (image, _))| known == path && image.is_ready())
+            .max_by_key(|(_, (_, used))| *used)
+            .map(|(_, (image, _))| image.clone())
     }
 
     pub(crate) fn whole(&self, path: &Path) -> Image {
@@ -93,9 +106,13 @@ impl Pictures {
     pub(crate) fn has_arrivals(&self) -> bool {
         let mut arriving = self.arriving.borrow_mut();
         let waiting = arriving.len();
-        arriving.retain(|image| !image.is_ready() && image.error().is_none());
+        arriving.retain(is_loading);
         arriving.len() != waiting
     }
+}
+
+fn is_loading(image: &Image) -> bool {
+    !image.is_ready() && image.error().is_none()
 }
 
 struct Recent<Key> {

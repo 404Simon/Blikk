@@ -143,8 +143,11 @@ fn save_name(s: &mut State, _: &mut Tx) {
     match what {
         Naming::NewAlbum(items) => {
             s.selection.clear();
+            let message = added_to(&name);
             s.ask(Request::CreateAlbum { name, items }, |s, response, tx| {
-                if let Response::AlbumCreated(album) = response {
+                if s.viewer.is_some() {
+                    s.toast(message, tx);
+                } else if let Response::AlbumCreated(album) = response {
                     s.go_to(Route::Album(album), tx);
                 }
             });
@@ -154,6 +157,10 @@ fn save_name(s: &mut State, _: &mut Tx) {
             s.ask(Request::RenameLibrary { library, name }, |_, _, _| {});
         }
     }
+}
+
+fn added_to(album: &str) -> String {
+    format!("Added to “{album}”")
 }
 
 fn choose_view(s: &State, p: &Palette, items: &[ItemId], height: f32) -> El {
@@ -195,7 +202,7 @@ fn choose_view(s: &State, p: &Palette, items: &[ItemId], height: f32) -> El {
                 album: id,
                 items: items.clone(),
             };
-            let message = format!("Added to “{name}”");
+            let message = added_to(&name);
             s.ask(request, |s, _, tx| s.toast(message, tx));
         })
     });

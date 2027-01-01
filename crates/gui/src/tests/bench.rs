@@ -160,7 +160,7 @@ impl Bench {
         gstreamer::init().unwrap();
         let path = self.folder.path().join("video.mov");
         let pipeline = gstreamer::parse::launch(&format!(
-            "videotestsrc num-buffers=90 ! video/x-raw,width=64,height=48,framerate=30/1
+            "videotestsrc num-buffers=3 ! video/x-raw,width=64,height=48,framerate=1/1
              ! jpegenc ! qtmux ! filesink location=\"{}\"",
             path.display()
         ))

@@ -21,7 +21,7 @@ use crate::preferences::Preferences;
 use crate::scroll::Scroll;
 use crate::selection::Selection;
 use crate::shell::{self, MARGIN};
-use crate::viewer::Viewer;
+use crate::viewer::{Sound, Viewer};
 
 const TOAST_SECONDS: f64 = 5.0;
 
@@ -69,6 +69,7 @@ pub(crate) struct State {
     pub(crate) layout: Rc<Layout>,
     pub(crate) scroll: Rc<Scroll>,
     pub(crate) covers: HashMap<AlbumId, Item>,
+    pub(crate) sound: Sound,
     heading: f32,
     pub(crate) window: (f32, f32),
     pub(crate) selection: Selection,
@@ -102,6 +103,7 @@ impl State {
             layout: Rc::default(),
             scroll: Rc::default(),
             covers: HashMap::new(),
+            sound: Sound::default(),
             heading: 0.0,
             window,
             selection: Selection::default(),
@@ -288,6 +290,20 @@ impl State {
         self.layout.rows.get(self.layout.row_of(index)?)
     }
 
+    pub(crate) fn reveal(&self, item: ItemId, tx: &mut Tx) {
+        let Some(row) = self.position(item).and_then(|index| self.row_of(index)) else {
+            return;
+        };
+        let top = f64::from(self.heading) + row.top;
+        let [height, window] = [row.height, self.window.1].map(f64::from);
+        let seen = self.scroll.offset();
+        if top < seen || top + height > seen + window {
+            self.scroll
+                .jump((top - (window - height) / 2.0).max(0.0), tx);
+        }
+        tx.focus_when_shown(photos::item_key(item), false);
+    }
+
     fn held_item(&self) -> Option<Held> {
         let into = self.scroll.offset() - f64::from(self.heading);
         if into <= 0.0 {
@@ -317,6 +333,7 @@ impl State {
             self.window = (width, height);
             self.scale = scale;
             self.arrange(self.held_item(), tx);
+            self.keep_in_view();
         }
     }
 

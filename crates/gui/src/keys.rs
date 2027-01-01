@@ -105,13 +105,13 @@ fn viewer_letter(s: &mut State, letter: &str, tx: &mut Tx) -> bool {
         ),
         "0" => s.zoom(|camera, frame| camera.zoom_to(1.0, centre, frame), tx),
         "f" => tx.toggle_full_screen(),
-        " " | "i" | "m" | "," | "." => {
+        "i" => s.toggle_info(),
+        " " | "m" | "," | "." => {
             let Some(viewer) = &mut s.viewer else {
                 return false;
             };
             match letter {
                 " " => viewer.toggle_playing(),
-                "i" => viewer.toggle_info(),
                 "m" => viewer.toggle_sound(),
                 "," => drop(viewer.seek_by(-1.0)),
                 _ => drop(viewer.seek_by(1.0)),

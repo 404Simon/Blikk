@@ -54,7 +54,7 @@ impl Camera {
         .within(frame)
     }
 
-    fn within(self, frame: &Frame) -> Self {
+    pub(crate) fn within(self, frame: &Frame) -> Self {
         let hold = |offset: f32, image: f32, view: f32| {
             let room = ((image * self.zoom - view) / 2.0).max(0.0);
             offset.clamp(-room, room)

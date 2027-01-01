@@ -1,7 +1,8 @@
 mod bench;
+mod viewer;
 
-use blikk_core::item::{AlbumId, Drive, ItemId, Kind, Presence, Progress, Thumbnail};
-use blikk_core::protocol::{Event, Opened, Request, Response, Snapshot};
+use blikk_core::item::{AlbumId, Drive, ItemId, Presence, Progress, Thumbnail};
+use blikk_core::protocol::{Event, Request, Response, Snapshot};
 use blikk_core::timeline::Change;
 use rune::{Key, Mods, PhysicalInput};
 
@@ -100,30 +101,6 @@ fn the_viewer_goes_through_the_photos_and_back() {
     bench.press(Key::Escape);
     assert!(!bench.has("viewer"));
     assert!(bench.element("photo-5").is_some_and(|photo| photo.focused));
-}
-
-#[test]
-fn a_video_plays_on_its_own_and_pauses() {
-    let mut items = photos(3, 3);
-    items[0].kind = Kind::Video { milliseconds: 3000 };
-    let mut bench = Bench::new(SIZE, true, snapshot(items));
-    let file = bench.video();
-
-    bench.click("photo-1");
-    bench.request();
-    bench.answer(Ok(Response::Opened(Opened {
-        display: file.clone(),
-        file,
-        motion: None,
-        bytes: 1000,
-    })));
-    assert!(bench.shows("0:00 / 0:03"));
-    bench.wait_seconds(1.5);
-    assert!(bench.shows("0:01 / 0:03"));
-
-    bench.click("play");
-    bench.wait_seconds(1.5);
-    assert!(bench.shows("0:01 / 0:03"));
 }
 
 #[test]
