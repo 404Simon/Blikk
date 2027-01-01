@@ -7,6 +7,8 @@ use crate::bench::Bench;
 const LARGEST_MEMORY: u64 = 48 * 1024;
 const OBSERVED: Duration = Duration::from_secs(2);
 const MOST_IDLE_TICKS: u64 = 1;
+const CONNECTIONS: usize = 400;
+const MOST_GROWTH: u64 = 4 * 1024;
 
 fn ticks(process: u32) -> u64 {
     let stat = fs::read_to_string(format!("/proc/{process}/stat")).unwrap();
@@ -41,4 +43,18 @@ fn an_idle_service_uses_no_processor_time_and_little_memory() {
 
     assert!(used <= MOST_IDLE_TICKS, "{used} ticks while idle");
     assert!(memory <= LARGEST_MEMORY, "{memory} kB of memory");
+}
+
+#[test]
+fn closed_connections_leave_nothing_behind() {
+    let bench = Bench::start();
+    drop(bench.view());
+    let before = kilobytes(bench.process());
+    for _ in 0..CONNECTIONS {
+        drop(bench.view());
+    }
+    thread::sleep(OBSERVED);
+    let growth = kilobytes(bench.process()).saturating_sub(before);
+
+    assert!(growth <= MOST_GROWTH, "{growth} kB more memory");
 }

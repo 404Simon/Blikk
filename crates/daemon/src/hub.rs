@@ -85,7 +85,8 @@ pub(crate) struct State {
     pub(crate) importing: Option<JoinHandle<()>>,
     pub(crate) guests: usize,
     keepers: HashMap<LibraryId, Sender<Signal>>,
-    listeners: Vec<Sender<Arc<Frame>>>,
+    listeners: HashMap<u64, Sender<Arc<Frame>>>,
+    listened: u64,
 }
 
 impl Hub {
@@ -109,7 +110,8 @@ impl Hub {
             importing: None,
             guests: 0,
             keepers: HashMap::new(),
-            listeners: Vec::new(),
+            listeners: HashMap::new(),
+            listened: 0,
             store,
         };
         Ok(Self {
@@ -177,9 +179,9 @@ impl Hub {
         state.refresh_drives()
     }
 
-    pub(crate) fn listen(&self) -> Receiver<Arc<Frame>> {
+    pub(crate) fn listen(hub: &Arc<Self>) -> Listening {
         let (listener, frames) = bounded(QUEUED_FRAMES);
-        let mut state = self.state();
+        let mut state = hub.state();
         let snapshot = Snapshot {
             libraries: state.libraries.clone(),
             new_drives: state.new_drives.clone(),
@@ -190,8 +192,15 @@ impl Hub {
             shots: state.shots.clone(),
         };
         drop(listener.send(Arc::new(Frame::Event(Event::Snapshot(Box::new(snapshot))))));
-        state.listeners.push(listener);
-        frames
+        let id = state.listened;
+        state.listened += 1;
+        state.listeners.insert(id, listener);
+        drop(state);
+        Listening {
+            hub: Arc::clone(hub),
+            id,
+            frames,
+        }
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
@@ -248,8 +257,8 @@ impl Hub {
     }
 
     pub(crate) fn locate(&self, library: LibraryId) -> Result<PathBuf, Error> {
-        let state = self.state();
-        let library = state.libraries.iter().find(|known| known.id == library);
+        let libraries = self.state().libraries.clone();
+        let library = libraries.iter().find(|known| known.id == library);
         library
             .and_then(|library| volumes::resolve(&library.place))
             .ok_or(Error::LibraryOffline)
@@ -281,11 +290,11 @@ impl Hub {
 
     fn forget_library(&self, library: LibraryId) -> Result<(), Error> {
         let mut state = self.state();
+        let change = state.store.forget_library(library)?;
         let import = state.drop_import(library);
         if let Some(keeper) = state.keepers.remove(&library) {
             drop(keeper.send(Signal::Stop));
         }
-        let change = state.store.forget_library(library)?;
         state.libraries.retain(|known| known.id != library);
         state.tell_libraries();
         state.refresh_drives()?;
@@ -466,11 +475,23 @@ impl Hub {
     }
 }
 
+pub(crate) struct Listening {
+    hub: Arc<Hub>,
+    id: u64,
+    pub(crate) frames: Receiver<Arc<Frame>>,
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.hub.state().listeners.remove(&self.id);
+    }
+}
+
 impl State {
     pub(crate) fn tell(&mut self, event: Event) {
         let frame = Arc::new(Frame::Event(event));
         self.listeners
-            .retain(|listener| match listener.try_send(Arc::clone(&frame)) {
+            .retain(|_, listener| match listener.try_send(Arc::clone(&frame)) {
                 Ok(()) => true,
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
             });

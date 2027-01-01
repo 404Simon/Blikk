@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter};
+use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::thread;
@@ -57,8 +58,7 @@ impl Server {
                     let hub = Arc::clone(hub);
                     let outdated = outdated.clone();
                     thread::spawn(move || {
-                        let guest = Arc::new(Guest::arrive(hub));
-                        if let Err(error) = converse(&guest, &stream, &outdated) {
+                        if let Err(error) = converse(hub, &stream, &outdated) {
                             tracing::debug!("lost a connection: {error}");
                         }
                     });
@@ -69,7 +69,7 @@ impl Server {
     }
 }
 
-fn converse(guest: &Arc<Guest>, stream: &UnixStream, outdated: &Sender<()>) -> io::Result<()> {
+fn converse(hub: Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let Some(Hello { version }) = frame::read(&mut reader)? else {
         return Ok(());
@@ -77,16 +77,18 @@ fn converse(guest: &Arc<Guest>, stream: &UnixStream, outdated: &Sender<()>) -> i
     if version != VERSION {
         return outdated.send(()).map_err(io::Error::other);
     }
+    let guest = Arc::new(Guest::arrive(hub));
     let (replies, finished) = unbounded();
-    let events = guest.hub().listen();
-    let writer = BufWriter::new(stream.try_clone()?);
+    let mut writer = BufWriter::new(stream.try_clone()?);
+    let events = Hub::listen(guest.hub());
     thread::spawn(move || {
-        if let Err(error) = write(writer, &events, &finished) {
+        if let Err(error) = write(&mut writer, &events.frames, &finished) {
             tracing::debug!("lost a connection: {error}");
+            drop(writer.get_ref().shutdown(Shutdown::Both));
         }
     });
     while let Some(Envelope { id, request }) = frame::read(&mut reader)? {
-        let guest = Arc::clone(guest);
+        let guest = Arc::clone(&guest);
         let replies = replies.clone();
         let takes_long = takes_long(&request);
         let reply = move || {
@@ -110,22 +112,22 @@ const fn takes_long(request: &Request) -> bool {
 }
 
 fn write(
-    mut writer: BufWriter<UnixStream>,
+    writer: &mut BufWriter<UnixStream>,
     events: &Receiver<Arc<Frame>>,
     replies: &Receiver<Frame>,
 ) -> io::Result<()> {
     loop {
         select! {
             recv(events) -> event => match event {
-                Ok(event) => frame::write(&mut writer, &*event)?,
-                Err(_) => return writer.get_ref().shutdown(std::net::Shutdown::Both),
+                Ok(event) => frame::write(writer, &*event)?,
+                Err(_) => return Err(io::Error::other("it does not keep up")),
             },
             recv(replies) -> reply => match reply {
                 Ok(reply) => {
                     for event in events.try_iter() {
-                        frame::write(&mut writer, &*event)?;
+                        frame::write(writer, &*event)?;
                     }
-                    frame::write(&mut writer, &reply)?;
+                    frame::write(writer, &reply)?;
                 }
                 Err(_) => return Ok(()),
             },
