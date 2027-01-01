@@ -89,6 +89,10 @@ pub fn draw_thumbnail(path: &Path, target: &Path) -> Result<()> {
     )
 }
 
+pub fn is_shown_directly(path: &Path) -> io::Result<bool> {
+    photo::is_shown_directly(path)
+}
+
 pub fn convert(path: &Path, target: &Path) -> Result<()> {
     save(&photo::load(path, None)?, DISPLAY_QUALITY, target)
 }

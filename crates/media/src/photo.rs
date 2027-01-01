@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek};
+use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
 use blikk_core::item::Size;
@@ -18,9 +18,25 @@ enum Format {
 const SNIFFED: u64 = 32;
 const BACKGROUND: u8 = 255;
 
-fn format(path: &Path) -> Result<Format> {
+fn start_of(path: &Path) -> io::Result<Vec<u8>> {
     let mut start = Vec::new();
     File::open(path)?.take(SNIFFED).read_to_end(&mut start)?;
+    Ok(start)
+}
+
+pub(crate) fn is_shown_directly(path: &Path) -> io::Result<bool> {
+    Ok(matches!(
+        image::guess_format(&start_of(path)?),
+        Ok(ImageFormat::Jpeg
+            | ImageFormat::Png
+            | ImageFormat::WebP
+            | ImageFormat::Gif
+            | ImageFormat::Bmp)
+    ))
+}
+
+fn format(path: &Path) -> Result<Format> {
+    let start = start_of(path)?;
     if heif::is_heif(&start) {
         return Ok(Format::Heif);
     }

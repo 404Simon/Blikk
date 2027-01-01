@@ -22,7 +22,6 @@ use crate::volumes;
 use crate::worker::{Outcome, Task};
 
 const QUEUED_FRAMES: usize = 4096;
-const SHOWN_DIRECTLY: [&str; 7] = ["jpg", "jpeg", "jpe", "png", "webp", "gif", "bmp"];
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -307,13 +306,7 @@ impl Hub {
     }
 
     fn display(&self, id: ItemId, files: &Files, file: &Path) -> Result<PathBuf, Error> {
-        let extension = file
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let is_shown_directly = SHOWN_DIRECTLY.contains(&extension.as_str());
-        if is_shown_directly || Class::of(file) == Some(Class::Video) {
+        if Class::of(file) == Some(Class::Video) || blikk_media::is_shown_directly(file)? {
             return Ok(file.to_owned());
         }
         let target = self.cached("display", id, files, "jpg");
