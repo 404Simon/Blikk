@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use blikk_core::import::{Device, Import, Shot, ShotId, ShotState, Source, Stage};
 use blikk_core::item::{Library, LibraryId, Place, Presence};
-use blikk_core::protocol::{Copy, Request, Response};
+use blikk_core::protocol::{Request, Response};
 use rune::Tx;
 
 use crate::dialogs::Dialog;
@@ -24,12 +24,13 @@ pub(crate) struct Importing {
     pub(crate) selection: Selection<ShotId>,
     pub(crate) has_known: bool,
     pub(crate) opening: Option<Source>,
+    pub(crate) listing: u64,
+    openings: u64,
     previews: RefCell<Previews>,
 }
 
 #[derive(Default)]
 struct Previews {
-    listing: u64,
     asked: usize,
     known: HashMap<ShotId, Preview>,
 }
@@ -63,28 +64,45 @@ impl Importing {
 
     fn set_shots(&mut self, shots: Vec<Shot>) {
         self.shots = shots;
-        let previews = self.previews.get_mut();
-        *previews = Previews {
-            listing: previews.listing + 1,
-            ..Previews::default()
-        };
+        self.listing += 1;
+        self.previews = RefCell::default();
+        self.selection.clear();
         self.show();
     }
 
     fn set_states(&mut self, states: Vec<(ShotId, ShotState)>) -> bool {
-        let states: HashMap<_, _> = states.into_iter().collect();
-        let mut has_moved = false;
-        for shot in &mut self.shots {
-            if let Some(state) = states.get(&shot.id) {
-                has_moved |= shot.state.can_be_copied() != state.can_be_copied();
-                shot.state.clone_from(state);
-            }
-        }
         let fixed = states.iter().filter(|(_, state)| !state.can_be_copied());
         self.selection.drop_all(fixed.map(|(id, _)| *id));
-        self.show();
-        has_moved && !self.has_known
+        let mut has_moved = false;
+        for (id, state) in states {
+            let shown = self.shown.binary_search_by_key(&id, |shot| shot.id);
+            if let Some(shot) = shown.ok().and_then(|index| self.shown.get_mut(index)) {
+                shot.state.clone_from(&state);
+            }
+            let index = usize::try_from(id.0).ok();
+            if let Some(shot) = index.and_then(|index| self.shots.get_mut(index)) {
+                has_moved |= shot.state.can_be_copied() != state.can_be_copied();
+                shot.state = state;
+            }
+        }
+        let is_rearranged = has_moved && !self.has_known;
+        if is_rearranged {
+            self.show();
+        }
+        is_rearranged
     }
+
+    fn is_closed(&self) -> bool {
+        let import = self.import.as_ref();
+        self.opening.is_none() && import.is_none_or(|import| import.stage == Stage::Closed)
+    }
+}
+
+pub(crate) fn with_failed(copied: String, import: &Import) -> String {
+    if import.failed == 0 {
+        return copied;
+    }
+    format!("{copied}, {} could not be copied", grouped(&import.failed))
 }
 
 fn is_on(library: &Library, device: &Device) -> bool {
@@ -126,9 +144,14 @@ impl State {
         let Device::Drive { volume } = &device;
         self.put_off.insert(volume.clone());
         self.importing.opening = Some(source);
+        self.importing.openings += 1;
+        let opening = self.importing.openings;
         self.go_to(Route::Import, tx);
         let request = Request::OpenImport { device, library };
-        self.link.send(request, |s, answer, tx| {
+        self.link.send(request, move |s, answer, tx| {
+            if s.importing.openings != opening {
+                return;
+            }
             s.importing.opening = None;
             if let Err(error) = answer {
                 s.toast(sentence(&error), tx);
@@ -138,38 +161,35 @@ impl State {
     }
 
     fn leave_closed_import(&mut self, tx: &mut Tx) {
-        let is_closed = self.importing.opening.is_none() && self.importing.import.is_none();
-        if is_closed && self.route == Route::Import {
+        if self.importing.is_closed() && self.route == Route::Import {
             self.go_to(Route::Photos, tx);
         }
     }
 
     pub(crate) fn set_import(&mut self, import: Option<Import>, tx: &mut Tx) {
-        if self.route != Route::Import
-            && let Some(import) = &import
+        let before = self.importing.import.take().map(|import| import.stage);
+        self.importing.import.clone_from(&import);
+        let is_in_sight = self.route == Route::Import && !self.importing.is_closed();
+        if let Some(import) = import
+            && !is_in_sight
+            && before.as_ref() != Some(&import.stage)
         {
-            let before = self.importing.import.as_ref().map(|import| &import.stage);
-            if before != Some(&import.stage) {
-                self.tell_how_it_ended(import.clone(), tx);
-            }
+            self.tell_how_it_ended(&import, tx);
         }
-        self.importing.import = import;
         self.leave_closed_import(tx);
         self.follow_heading(tx);
     }
 
-    fn tell_how_it_ended(&mut self, import: Import, tx: &mut Tx) {
-        let name = import.source.name;
-        match import.stage {
+    fn tell_how_it_ended(&mut self, import: &Import, tx: &mut Tx) {
+        let name = &import.source.name;
+        match &import.stage {
             Stage::Failed(reason) => {
                 self.toast(format!("The import from {name} stopped: {reason}"), tx);
             }
             Stage::Closed => {
-                let copied = grouped(&import.copied);
-                self.toast(
-                    format!("The import from {name} is done, {copied} copied"),
-                    tx,
-                );
+                let copied = format!("{} copied", grouped(&import.copied));
+                let outcome = with_failed(copied, import);
+                self.toast(format!("The import from {name} is done, {outcome}"), tx);
             }
             Stage::Connecting | Stage::Listing { .. } | Stage::Comparing { .. } | Stage::Ready => {}
         }
@@ -194,21 +214,17 @@ impl State {
         self.follow_shots(tx);
     }
 
-    pub(crate) fn select_new_shots(&mut self) {
+    pub(crate) fn select_missing_shots(&mut self) {
         let Importing {
             selection, shots, ..
         } = &mut self.importing;
-        let new: Vec<_> = shots
+        let missing: Vec<_> = shots
             .iter()
-            .filter(|shot| shot.state == ShotState::New)
+            .filter(|shot| shot.state.can_be_copied())
             .cloned()
             .collect();
         selection.clear();
-        selection.toggle_all(&new);
-    }
-
-    pub(crate) fn copy_shots(&self, copy: Copy) {
-        self.ask(Request::Copy(copy), |_, _, _| {});
+        selection.toggle_all(&missing);
     }
 
     pub(crate) fn preview(&self, shot: ShotId, height: f32) -> Picture {
@@ -226,12 +242,12 @@ impl State {
         if previews.asked < PREVIEWS_AT_ONCE {
             previews.asked += 1;
             previews.known.insert(shot, Preview::Asked);
-            let listing = previews.listing;
+            let listing = self.importing.listing;
             self.link.send(Request::Preview(shot), move |s, answer, _| {
-                let previews = s.importing.previews.get_mut();
-                if previews.listing != listing {
+                if s.importing.listing != listing {
                     return;
                 }
+                let previews = s.importing.previews.get_mut();
                 previews.asked -= 1;
                 let preview = match answer {
                     Ok(Response::Previewed(path)) => Preview::Drawn(path),

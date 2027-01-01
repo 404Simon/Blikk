@@ -8,6 +8,7 @@ use crate::dialogs::Dialog;
 use crate::grid::{self, Tiled};
 use crate::icons::Icon;
 use crate::import_dialog;
+use crate::importing::with_failed;
 use crate::layout::Tile;
 use crate::numbers::{counted, grouped, share};
 use crate::photos::sizes;
@@ -202,7 +203,14 @@ fn message(p: &Palette, icon: Icon, title: &str, note: &str) -> El {
 fn nothing_left(s: &State, p: &Palette, source: &Source) -> El {
     let name = &source.name;
     let is_waiting = s.importing.count(|state| *state == ShotState::Waiting) > 0;
-    if is_waiting {
+    if s.importing.shots.is_empty() {
+        message(
+            p,
+            Icon::Import,
+            "Nothing to import",
+            &format!("There are no photos or videos on {name}."),
+        )
+    } else if is_waiting {
         message(
             p,
             Icon::Import,
@@ -262,7 +270,7 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
 }
 
 fn heading(s: &State, p: &Palette, source: &Source) -> El {
-    let new = s.importing.count(|state| *state == ShotState::New);
+    let missing = s.importing.count(ShotState::can_be_copied);
     let title = row()
         .w_full()
         .h(TITLE)
@@ -282,7 +290,7 @@ fn heading(s: &State, p: &Palette, source: &Source) -> El {
                         .truncate(),
                 )
                 .children(is_ready(s).then(|| {
-                    text(format!("{} new", grouped(&new)))
+                    text(format!("{} not imported yet", grouped(&missing)))
                         .font(theme::tabular(theme::BODY))
                         .color(p.soft)
                 })),
@@ -293,18 +301,18 @@ fn heading(s: &State, p: &Palette, source: &Source) -> El {
         .h(heading_height(s))
         .child(title)
         .children(notice(s).map(|notice| notice_view(s, p, &notice)))
-        .children(is_ready(s).then(|| tools(s, p, source, new)))
+        .children(is_ready(s).then(|| tools(s, p, source, missing)))
 }
 
-fn tools(s: &State, p: &Palette, source: &Source, new: usize) -> El {
+fn tools(s: &State, p: &Palette, source: &Source, missing: usize) -> El {
     let known = s
         .importing
         .count(|state| matches!(state, ShotState::Known | ShotState::Copied));
     let has_known = s.importing.has_known;
-    let all = (new > 0).then(|| {
-        let label = format!("Import all {} new", grouped(&new));
+    let all = (missing > 0).then(|| {
+        let label = format!("Import all {}", grouped(&missing));
         button(p, "import-all", &label, Look::Primary).on_press(|s: &mut State, tx: &mut Tx| {
-            s.select_new_shots();
+            s.select_missing_shots();
             import_dialog::open(s, tx);
         })
     });
@@ -368,11 +376,7 @@ fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
             let library = import.library;
             let name = s.library(library).map_or("", |library| &library.name);
             let copied = format!("{} copied to “{name}”", counted(&import.copied));
-            let words = if import.failed > 0 {
-                format!("{copied}, {} could not be copied", grouped(&import.failed))
-            } else {
-                copied
-            };
+            let words = with_failed(copied, import);
             let show = button(p, "show-copied", "Show them", Look::Quiet)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(Route::Library(library), tx));
             (words, None, vec![show])

@@ -54,7 +54,7 @@ pub(crate) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn in_import(s: &mut State, event: &KeyEvent) -> bool {
     if event.is_command('a') {
-        s.select_new_shots();
+        s.select_missing_shots();
         return true;
     }
     let clears = event.key == Key::Escape && !s.importing.selection.is_empty();

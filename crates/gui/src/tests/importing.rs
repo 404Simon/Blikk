@@ -130,6 +130,10 @@ fn ids(ids: impl IntoIterator<Item = u32>) -> Vec<ShotId> {
     ids.into_iter().map(ShotId).collect()
 }
 
+fn missing() -> Vec<ShotId> {
+    ids((0..6).chain([9]))
+}
+
 #[test]
 fn every_step_of_an_import_is_accessible_and_fits_the_window() {
     let problems = all_problems(|size, dark, check| {
@@ -252,16 +256,16 @@ fn an_import_that_cannot_be_opened_leads_back() {
 }
 
 #[test]
-fn everything_new_goes_into_a_folder_for_each_day() {
+fn everything_missing_goes_into_a_folder_for_each_day() {
     let mut bench = listed();
     bench.click("import-all");
     bench.press(Key::Enter);
 
     let copy = copy_of(&mut bench);
-    assert_eq!(copy.shots, ids(0..6));
+    assert_eq!(copy.shots, missing());
     assert_eq!((copy.folder, copy.album), (None, None));
     bench.answer(Ok(Response::Done));
-    let waiting = ids(0..6).into_iter().map(|id| (id, ShotState::Waiting));
+    let waiting = missing().into_iter().map(|id| (id, ShotState::Waiting));
     bench.tell(Event::ShotStates(waiting.collect()));
     assert!(!bench.has("selection-bar"));
     assert!(!bench.has("import-all"));
@@ -270,8 +274,11 @@ fn everything_new_goes_into_a_folder_for_each_day() {
 #[test]
 fn what_was_imported_makes_room_for_what_is_still_missing() {
     let mut bench = listed();
-    assert!(bench.shows("6 new"));
-    for (chosen, left) in [([1, 2], "4 new"), ([0, 5], "2 new")] {
+    assert!(bench.shows("7 not imported yet"));
+    for (chosen, left) in [
+        ([1, 2], "5 not imported yet"),
+        ([0, 5], "3 not imported yet"),
+    ] {
         bench.click(&format!("check-{}", chosen[0]));
         bench.click(&format!("shot-{}", chosen[1]));
         bench.click("import-selected");
@@ -408,7 +415,7 @@ fn only_what_is_missing_can_be_chosen() {
     assert!(!bench.has("selection-bar"));
 
     bench.press_with(Key::Command('a'), Mods::CMD);
-    assert!(bench.shows("6 selected"));
+    assert!(bench.shows("7 selected"));
 }
 
 #[test]
@@ -471,6 +478,99 @@ fn an_import_that_ends_out_of_sight_is_announced() {
         ..import(Stage::Closed)
     })));
     assert!(bench.shows("The import from CANON is done, 6 copied"));
+}
+
+#[test]
+fn an_import_that_ends_in_sight_leads_back() {
+    let mut bench = listed();
+    bench.tell(Event::Import(Some(Import {
+        copied: 6,
+        failed: 3,
+        ..import(Stage::Closed)
+    })));
+    assert_eq!(bench.rt.state.route, Route::Photos);
+    assert!(bench.shows("The import from CANON is done, 6 copied, 3 could not be copied"));
+}
+
+#[test]
+fn an_import_that_closed_while_the_service_was_away_leads_back() {
+    let mut bench = listed();
+    bench.tell(Event::Snapshot(Snapshot {
+        import: Some(import(Stage::Closed)),
+        ..with_camera()
+    }));
+    assert_eq!(bench.rt.state.route, Route::Photos);
+}
+
+#[test]
+fn only_the_newest_opening_counts() {
+    let mut bench = Bench::new(
+        SIZE,
+        true,
+        Snapshot {
+            sources: vec![camera(), source_of(&drive("SANDISK"))],
+            ..with_camera()
+        },
+    );
+    bench.click("go-source-0");
+    assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
+    bench.click("go-source-1");
+    bench.answer(Err("connect the drive first".to_owned()));
+
+    assert_eq!(bench.rt.state.route, Route::Import);
+    assert!(bench.shows("Connecting to SANDISK"));
+    assert!(!bench.shows("Connect the drive first"));
+}
+
+#[test]
+fn a_refused_import_keeps_every_choice() {
+    let mut bench = listed();
+    bench.click("import-all");
+    bench.click("one-folder");
+    choose_folder(&mut bench, "Cat");
+    bench.answer(Ok(Response::FolderChosen(chosen_folder("Cat"))));
+    bench.click("confirm");
+    let first = copy_of(&mut bench);
+    bench.answer(Err("the drive is full".to_owned()));
+    assert!(bench.shows("The drive is full"));
+    assert!(bench.shows("Library 1/Cat"));
+
+    bench.click("confirm");
+    assert_eq!(copy_of(&mut bench), first);
+}
+
+#[test]
+fn a_refused_import_is_not_offered_for_another_listing() {
+    let mut bench = listed();
+    bench.click("import-all");
+    bench.click("confirm");
+    copy_of(&mut bench);
+    bench.tell(Event::Shots(shots()));
+    bench.answer(Err("the import was closed".to_owned()));
+    assert!(!bench.has("import-form"));
+}
+
+#[test]
+fn an_empty_card_is_not_called_imported() {
+    let mut bench = open_at(SIZE, true);
+    bench.tell(Event::Shots(Vec::new()));
+    bench.tell(Event::Import(Some(import(Stage::Ready))));
+    assert!(bench.shows("There are no photos or videos on CANON."));
+}
+
+#[test]
+fn a_new_listing_starts_without_a_selection() {
+    let mut bench = listed();
+    bench.click("check-1");
+    bench.tell(Event::Shots(shots()));
+    assert!(!bench.has("selection-bar"));
+    bench.rt.update(|state, _| {
+        let crate::importing::Importing {
+            selection, shown, ..
+        } = &mut state.importing;
+        selection.extend_to(shown, ShotId(4));
+    });
+    assert_eq!(bench.rt.state.importing.selection.len(), 1);
 }
 
 #[test]

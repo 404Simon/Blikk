@@ -9,7 +9,7 @@ use crate::days::date_time;
 use crate::dialogs::{Dialog, entry};
 use crate::icons::Icon;
 use crate::numbers::counted;
-use crate::state::State;
+use crate::state::{Route, State, sentence};
 use crate::theme::{self, Palette, RADIUS};
 use crate::widgets::{Look, answers, dialog, field, pressable};
 
@@ -58,6 +58,10 @@ fn form(s: &mut State) -> Option<&mut ImportForm> {
     }
 }
 
+fn form_into(s: &mut State, library: LibraryId) -> Option<&mut ImportForm> {
+    form(s).filter(|form| form.library == library)
+}
+
 pub(crate) fn open(s: &mut State, tx: &mut Tx) {
     let Some(library) = s.importing.import.as_ref().map(|import| import.library) else {
         return;
@@ -84,7 +88,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
 
 fn pick_folder(s: &State, library: LibraryId) {
     s.ask(Request::Locate(library), move |s, response, tx| {
-        let (Response::Located(root), Some(form)) = (response, form(s)) else {
+        let (Response::Located(root), Some(form)) = (response, form_into(s, library)) else {
             return;
         };
         let chosen = form.folder.as_ref().map(|folder| root.join(folder.path()));
@@ -103,8 +107,8 @@ fn pick_folder(s: &State, library: LibraryId) {
 
 fn choose_folder(s: &State, library: LibraryId, folder: PathBuf) {
     let request = Request::ChooseFolder { library, folder };
-    s.ask(request, |s, response, _| {
-        if let (Response::FolderChosen(folder), Some(form)) = (response, form(s)) {
+    s.ask(request, move |s, response, _| {
+        if let (Response::FolderChosen(folder), Some(form)) = (response, form_into(s, library)) {
             form.folder = Some(folder);
         }
     });
@@ -210,10 +214,22 @@ fn start(s: &mut State, _: &mut Tx) {
         return;
     };
     let album = form.album(&s.albums);
-    s.copy_shots(Copy {
-        shots: form.shots,
-        folder: form.folder,
+    let request = Request::Copy(Copy {
+        shots: form.shots.clone(),
+        folder: form.folder.clone(),
         album,
+    });
+    let listing = s.importing.listing;
+    s.link.send(request, move |s, answer, tx| {
+        let Err(error) = answer else {
+            return;
+        };
+        s.toast(sentence(&error), tx);
+        let can_try_again = s.route == Route::Import && s.importing.listing == listing;
+        if can_try_again && s.dialog.is_none() {
+            s.dialog = Some(Dialog::Import(form));
+            tx.focus_when_shown("confirm", false);
+        }
     });
 }
 
