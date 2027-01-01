@@ -48,13 +48,15 @@ fn an_idle_service_uses_no_processor_time_and_little_memory() {
 #[test]
 fn closed_connections_leave_nothing_behind() {
     let bench = Bench::start();
-    drop(bench.view());
-    let before = kilobytes(bench.process());
-    for _ in 0..CONNECTIONS {
-        drop(bench.view());
-    }
-    thread::sleep(OBSERVED);
-    let growth = kilobytes(bench.process()).saturating_sub(before);
+    let memory_after_connections = || {
+        for _ in 0..CONNECTIONS {
+            drop(bench.view());
+        }
+        thread::sleep(OBSERVED);
+        kilobytes(bench.process())
+    };
+    let warmed_up = memory_after_connections();
+    let growth = memory_after_connections().saturating_sub(warmed_up);
 
     assert!(growth <= MOST_GROWTH, "{growth} kB more memory");
 }
