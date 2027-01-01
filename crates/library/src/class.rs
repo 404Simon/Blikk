@@ -7,11 +7,11 @@ pub enum Class {
     Video,
 }
 
-const PHOTOS: [&str; 12] = [
-    "jpg", "jpeg", "jpe", "png", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif",
+const PHOTOS: [&str; 13] = [
+    "jpg", "jpeg", "jpe", "png", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif", "hif",
 ];
-const RAWS: [&str; 10] = [
-    "rw2", "cr2", "nef", "arw", "dng", "orf", "pef", "raf", "srw", "rwl",
+const RAWS: [&str; 11] = [
+    "rw2", "cr2", "cr3", "nef", "arw", "dng", "orf", "pef", "raf", "srw", "rwl",
 ];
 const VIDEOS: [&str; 10] = [
     "mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "mts", "m2ts", "mpg",

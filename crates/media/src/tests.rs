@@ -12,7 +12,7 @@ use jiff::tz::TimeZone;
 use proptest::prelude::*;
 use tempfile::TempDir;
 
-use crate::{draw_thumbnail, extract_motion, inspect, raw};
+use crate::{cr3, draw_thumbnail, extract_motion, inspect, raw};
 
 const TURNED_LEFT: u8 = 6;
 
@@ -194,6 +194,39 @@ fn a_raw_file_shows_its_embedded_photo() {
     assert_eq!(folder.thumbnail(&path).dimensions(), (512, 341));
 }
 
+fn boxed(kind: [u8; 4], content: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(content.len() + 8).unwrap();
+    [length.to_be_bytes().as_slice(), &kind, content].concat()
+}
+
+#[test]
+fn a_canon_raw_file_is_shown_upright_with_its_date() {
+    let folder = Folder::new();
+    let start = boxed(*b"ftyp", b"crx \0\0\0\x01crx isom");
+    let picture = jpeg(600, 400);
+    let tags = exif(TURNED_LEFT, "2023:01:02 03:00:00");
+    let tags = boxed(*b"CMT1", tags.strip_prefix(b"Exif\0\0").unwrap());
+    let tags = boxed(*b"uuid", &[cr3::TAGS.as_slice(), &tags].concat());
+    let size = u32::try_from(picture.len()).unwrap().to_be_bytes();
+    let moov = |at: usize| {
+        let at = u64::try_from(at).unwrap().to_be_bytes();
+        let sizes = boxed(*b"stsz", &[[0; 4], size, [0, 0, 0, 1]].concat());
+        let places = boxed(*b"co64", &[[0, 0, 0, 0, 0, 0, 0, 1], at].concat());
+        let table = boxed(*b"stbl", &[sizes, places].concat());
+        let track = boxed(*b"trak", &boxed(*b"mdia", &boxed(*b"minf", &table)));
+        boxed(*b"moov", &[tags.as_slice(), &track].concat())
+    };
+    let at = start.len() + moov(0).len() + 8;
+    let bytes = [start, moov(at), boxed(*b"mdat", &picture)].concat();
+    let path = folder.write("IMG_1.CR3", &bytes);
+
+    let inspection = inspect(&path).unwrap();
+    assert_eq!(inspection.taken, local(2023, 1, 2, 3));
+    let size = inspection.size.unwrap();
+    assert_eq!((size.width, size.height), (400, 600));
+    assert_eq!(folder.thumbnail(&path).dimensions(), (341, 512));
+}
+
 #[test]
 fn a_motion_photo_gives_its_clip_back() {
     let folder = Folder::new();
@@ -287,7 +320,7 @@ fn a_broken_file_has_no_size_and_no_thumbnail() {
 proptest! {
     #[test]
     fn any_bytes_are_safe_to_read_as_a_raw_file(
-        start in prop::sample::select(vec![b"II*\0\x08\0\0\0".to_vec(), b"MM\0*\0\0\0\x08".to_vec(), b"FUJIFILMCCD-RAW".to_vec()]),
+        start in prop::sample::select(vec![b"II*\0\x08\0\0\0".to_vec(), b"MM\0*\0\0\0\x08".to_vec(), b"FUJIFILMCCD-RAW".to_vec(), b"\0\0\0\x0cftypcrx ".to_vec()]),
         rest in prop::collection::vec(any::<u8>(), 0..400),
     ) {
         let folder = Folder::new();

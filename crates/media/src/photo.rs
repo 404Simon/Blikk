@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Seek};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek};
 use std::path::Path;
 
 use blikk_core::item::Size;
@@ -66,12 +66,13 @@ pub(crate) fn inspect(path: &Path) -> Result<Known> {
             }
         }
         Format::Raw => {
-            let mut preview = raw::preview(path, None)?;
-            let size = jpeg::header(&mut preview)?.size;
-            preview.rewind()?;
+            let raw::Preview { mut picture, tags } = raw::preview(path, None)?;
+            let size = jpeg::header(&mut picture)?.size;
+            picture.rewind()?;
             Known {
-                size,
-                taken: time::photographed(&mut preview)
+                size: turned(size, orientation(tags.as_deref())),
+                taken: time::photographed(&mut picture)
+                    .or_else(|| time::photographed(&mut Cursor::new(tags?)))
                     .or_else(|| time::photographed(&mut BufReader::new(File::open(path).ok()?))),
                 milliseconds: None,
                 motion: None,
@@ -102,7 +103,12 @@ pub(crate) fn inspect(path: &Path) -> Result<Known> {
 pub(crate) fn load(path: &Path, edge: Option<u32>) -> Result<RgbImage> {
     match format(path)? {
         Format::Jpeg => load_jpeg(BufReader::new(File::open(path)?), edge),
-        Format::Raw => load_jpeg(raw::preview(path, edge)?, edge),
+        Format::Raw => {
+            let raw::Preview { picture, tags } = raw::preview(path, edge)?;
+            let mut picture = DynamicImage::from(load_jpeg(picture, edge)?);
+            picture.apply_orientation(orientation(tags.as_deref()));
+            Ok(picture.into_rgb8())
+        }
         Format::Heif => heif::load(path),
         Format::Other => {
             let mut decoder = ImageReader::open(path)?
@@ -114,6 +120,11 @@ pub(crate) fn load(path: &Path, edge: Option<u32>) -> Result<RgbImage> {
             Ok(flatten(picture))
         }
     }
+}
+
+fn orientation(tags: Option<&[u8]>) -> Orientation {
+    tags.and_then(Orientation::from_exif_chunk)
+        .unwrap_or(Orientation::NoTransforms)
 }
 
 fn load_jpeg(mut reader: impl BufRead + Seek, edge: Option<u32>) -> Result<RgbImage> {

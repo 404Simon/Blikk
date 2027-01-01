@@ -7,13 +7,14 @@ use std::path::Path;
 
 use blikk_core::item::Size;
 
-use crate::{Error, Result, jpeg};
+use crate::{Error, Result, cr3, jpeg};
 
-const EXTENSIONS: [&str; 10] = [
-    "arw", "cr2", "dng", "nef", "orf", "pef", "raf", "rw2", "rwl", "srw",
+const EXTENSIONS: [&str; 11] = [
+    "arw", "cr2", "cr3", "dng", "nef", "orf", "pef", "raf", "rw2", "rwl", "srw",
 ];
 const FUJIFILM: &[u8; 15] = b"FUJIFILMCCD-RAW";
 const MOST_FOLDERS: usize = 64;
+const MOST_TAGS: u64 = 1024 * 1024;
 
 const STRIP_OFFSETS: u16 = 0x0111;
 const STRIP_BYTES: u16 = 0x0117;
@@ -28,20 +29,41 @@ pub(crate) fn is_raw(path: &Path) -> bool {
         .is_some_and(|extension| EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
-pub(crate) fn preview(path: &Path, edge: Option<u32>) -> Result<BufReader<Section>> {
+#[derive(Default)]
+pub(crate) struct Embedded {
+    pub(crate) pictures: Vec<Range<u64>>,
+    pub(crate) tags: Option<Range<u64>>,
+}
+
+pub(crate) struct Preview {
+    pub(crate) picture: BufReader<Section>,
+    pub(crate) tags: Option<Vec<u8>>,
+}
+
+pub(crate) fn preview(path: &Path, edge: Option<u32>) -> Result<Preview> {
     let file = File::open(path)?;
-    let mut previews = previews(&file);
+    let Embedded { pictures, tags } = embedded(&file);
+    let mut previews = sizes(&file, pictures);
     previews.sort_by_key(|(size, _)| u64::from(size.width) * u64::from(size.height));
     let is_enough = |size: &Size| edge.is_some_and(|edge| size.width.max(size.height) >= edge);
     let smallest = previews.iter().find(|(size, _)| is_enough(size));
     let (_, range) = smallest
         .or_else(|| previews.last())
         .ok_or(Error::NoPicture)?;
-    Ok(BufReader::new(Section::new(file, range.clone())))
+    let tags = tags.map(|tags| {
+        let mut bytes = Vec::new();
+        let section = Section::new(file.try_clone()?, tags);
+        section.take(MOST_TAGS).read_to_end(&mut bytes)?;
+        io::Result::Ok(bytes)
+    });
+    Ok(Preview {
+        picture: BufReader::new(Section::new(file, range.clone())),
+        tags: tags.transpose()?,
+    })
 }
 
-fn previews(file: &File) -> Vec<(Size, Range<u64>)> {
-    embedded(file)
+fn sizes(file: &File, pictures: Vec<Range<u64>>) -> Vec<(Size, Range<u64>)> {
+    pictures
         .into_iter()
         .filter_map(|range| {
             let section = Section::new(file.try_clone().ok()?, range.clone());
@@ -95,11 +117,21 @@ impl Seek for Section {
     }
 }
 
-fn embedded(file: &File) -> Vec<Range<u64>> {
+fn embedded(file: &File) -> Embedded {
     let mut start = [0; FUJIFILM.len()];
     if file.read_exact_at(&mut start, 0).is_err() {
-        return Vec::new();
+        return Embedded::default();
     }
+    if cr3::is_cr3(&start) {
+        return cr3::embedded(file);
+    }
+    Embedded {
+        pictures: pictures(file, start),
+        tags: None,
+    }
+}
+
+fn pictures(file: &File, start: [u8; FUJIFILM.len()]) -> Vec<Range<u64>> {
     if start == *FUJIFILM {
         let fuji = Tiff {
             file,
@@ -123,7 +155,7 @@ fn embedded(file: &File) -> Vec<Range<u64>> {
     ranges
 }
 
-fn span(start: Option<u64>, length: Option<u64>) -> Option<Range<u64>> {
+pub(crate) fn span(start: Option<u64>, length: Option<u64>) -> Option<Range<u64>> {
     let start = start?;
     Some(start..start.checked_add(length?)?)
 }

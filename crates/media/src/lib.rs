@@ -1,3 +1,4 @@
+mod cr3;
 mod heif;
 mod jpeg;
 mod motion;
