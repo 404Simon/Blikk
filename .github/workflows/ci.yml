@@ -29,7 +29,7 @@ jobs:
           tool: just,cargo-nextest,cargo-deny,cargo-shear
       - run: just ${{ matrix.task }}
 
-  commits:
+  history:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
@@ -38,3 +38,4 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
       - run: scripts/check-commits "origin/$GITHUB_BASE_REF..HEAD"
+      - run: scripts/check-migrations "origin/$GITHUB_BASE_REF"

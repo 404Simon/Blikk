@@ -19,3 +19,6 @@ dependencies:
 
 commits range="origin/main..HEAD":
     scripts/check-commits {{ range }}
+
+migrations base="origin/main":
+    scripts/check-migrations {{ base }}

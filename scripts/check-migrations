@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+folder=crates/library/migrations
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+if [[ $version == 0.* ]]; then
+    if [[ $(find "$folder" -type f | wc -l) -ne 1 ]]; then
+        echo "until 1.0.0, edit the one migration in $folder" >&2
+        exit 1
+    fi
+    exit
+fi
+edited=$(git diff --name-only --diff-filter=a "$1" -- "$folder")
+if [[ $edited ]]; then
+    echo "add a new migration instead of editing these:" >&2
+    echo "$edited" >&2
+    exit 1
+fi
