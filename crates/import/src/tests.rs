@@ -233,6 +233,20 @@ fn a_missing_clip_joins_the_photo_that_was_renamed() {
 }
 
 #[test]
+fn a_name_that_windows_forbids_is_changed_for_the_photo_and_its_clip() {
+    let library = Library::with(&[]);
+    let mut phone = Fake::with(&[("Trip: 12:30?.heic", "sea"), ("Trip: 12:30?.mov", "waves")]);
+
+    let places = library.import(&mut phone, "", &[]).unwrap();
+
+    assert_eq!(places.len(), 2);
+    assert_eq!(
+        library.contents(),
+        contents(&[("Trip_ 12_30_.heic", "sea"), ("Trip_ 12_30_.mov", "waves")])
+    );
+}
+
+#[test]
 fn an_unplugged_phone_leaves_nothing_behind() {
     let library = Library::with(&[]);
     let mut phone = Fake::with(&[("a.jpg", "a long photo")]);
@@ -436,10 +450,8 @@ fn a_card_is_imported_by_a_confined_process() {
         ("DCIM/100/c.xyz", "raw"),
         ("d.XYZ", "raw"),
         (".Trash/e.jpg", "old"),
+        ("$RECYCLE.BIN/f.jpg", "old"),
     ]);
-    let hidden = card.0.path().join("lost+found");
-    fs::create_dir(&hidden).unwrap();
-    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).unwrap();
     let library = Library::with(&[]);
     let mut desk = Desk::open(&card, &library);
     let on_progress = &mut |_| ControlFlow::Continue(());
@@ -452,7 +464,7 @@ fn a_card_is_imported_by_a_confined_process() {
     assert!(paths.eq(["DCIM/100/a.jpg", "PRIVATE/CLIP/b.MP4"].map(Path::new)));
     let left_out = LeftOut {
         kinds: [("XYZ".to_owned(), 2)].into(),
-        unreadable: vec!["lost+found".into()],
+        unreadable: Vec::new(),
     };
     assert_eq!(listing.left_out, left_out);
     listing.files.truncate(1);
@@ -467,6 +479,19 @@ fn a_card_is_imported_by_a_confined_process() {
 
     desk.close();
     assert_eq!(library.contents(), contents(&[("trip/a.jpg", "sea")]));
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_is_named() {
+    let card = Library::with(&[("a.jpg", "sea")]);
+    let hidden = card.0.path().join("lost+found");
+    fs::create_dir(&hidden).unwrap();
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let mut drive = Drive::new(card.0.path().to_owned());
+    let listing = drive.list(&mut |_| Ok(())).unwrap();
+    assert_eq!(listing.files.len(), 1);
+    assert_eq!(listing.left_out.unreadable, [Path::new("lost+found")]);
 }
 
 #[test]

@@ -174,7 +174,7 @@ impl Shelf {
             let mut name = spot.stem.clone();
             if let Some(extension) = Path::new(&file.name).extension() {
                 name.push(".");
-                name.push(extension);
+                name.push(portable(extension));
             }
             let place = spot.folder.join(name);
             if !self.is_free_for(file, &place)? || has_name(&places, &place) {
@@ -241,6 +241,11 @@ fn has_name(places: &[PathBuf], place: &Path) -> bool {
         .any(|taken| taken.as_os_str().eq_ignore_ascii_case(place))
 }
 
+fn portable(name: &OsStr) -> String {
+    let is_forbidden = |letter: char| letter.is_control() || r#""*/:<>?\|"#.contains(letter);
+    name.to_string_lossy().replace(is_forbidden, "_")
+}
+
 fn is_inside(folder: &Path) -> bool {
     folder
         .components()
@@ -260,9 +265,9 @@ fn spots<'a>(files: &'a [Placing], folder: &'a Path) -> impl Iterator<Item = Spo
     let stem = files
         .first()
         .and_then(|file| Path::new(&file.name).file_stem())
-        .unwrap_or_default();
+        .map_or_else(String::new, portable);
     let in_folder = (1..=MOST_NAMES).map(move |number| {
-        let mut stem = stem.to_owned();
+        let mut stem = OsString::from(&stem);
         if number > 1 {
             stem.push(format!(" ({number})"));
         }

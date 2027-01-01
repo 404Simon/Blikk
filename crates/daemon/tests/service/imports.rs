@@ -301,7 +301,7 @@ fn odd_names_and_dates_are_imported_like_all_others() {
     desk.view.wait_for_thumbnails(3);
 
     let norway = desk.bench.pictures().join("Norway");
-    assert!(norway.join(odd).is_file());
+    assert!(norway.join("bad\u{fffd}.jpg").is_file());
     let copied = fs::metadata(norway.join("old.jpg")).unwrap();
     assert_eq!(copied.modified().unwrap(), before_1970);
     for item in desk.view.items() {

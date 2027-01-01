@@ -141,7 +141,8 @@ impl View {
 }
 
 pub(crate) struct Bench {
-    folder: TempDir,
+    home: TempDir,
+    drive: TempDir,
     pub(crate) paths: Paths,
     program: PathBuf,
     service: Option<Child>,
@@ -153,9 +154,10 @@ impl Bench {
     }
 
     pub(crate) fn prepare() -> Self {
-        let folder = tempfile::tempdir().unwrap();
-        fs::create_dir(folder.path().join("pictures")).unwrap();
-        let root = folder.path();
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let drive = tempfile::tempdir().unwrap();
+        fs::create_dir(drive.path().join("pictures")).unwrap();
+        let root = home.path();
         let paths = Paths {
             data: root.join("data/blikk"),
             cache: root.join("cache/blikk"),
@@ -163,7 +165,8 @@ impl Bench {
         };
         fs::create_dir_all(&paths.data).unwrap();
         Self {
-            folder,
+            home,
+            drive,
             paths,
             program: PathBuf::from(env!("CARGO_BIN_EXE_blikk")),
             service: None,
@@ -180,7 +183,7 @@ impl Bench {
         reason = "this copies the program, not a photo"
     )]
     pub(crate) fn launch_copy(mut self) -> Self {
-        let copy = self.beside("blikk");
+        let copy = self.home.path().join("blikk");
         fs::copy(&self.program, &copy).unwrap();
         self.program = copy;
         self.launch()
@@ -195,11 +198,11 @@ impl Bench {
     }
 
     fn spawn(&self) -> Child {
-        launch(&self.program, self.folder.path(), &self.paths, &self.bus())
+        launch(&self.program, self.home.path(), &self.paths, &self.bus())
     }
 
     pub(crate) fn bus(&self) -> PathBuf {
-        self.folder.path().join("bus")
+        self.home.path().join("bus")
     }
 
     fn stop(&mut self) {
@@ -223,7 +226,7 @@ impl Bench {
     }
 
     pub(crate) fn pictures(&self) -> PathBuf {
-        self.folder.path().join("pictures")
+        self.drive.path().join("pictures")
     }
 
     pub(crate) fn add_library(&self, view: &View) -> LibraryId {
@@ -242,7 +245,7 @@ impl Bench {
     }
 
     pub(crate) fn beside(&self, name: &str) -> PathBuf {
-        self.folder.path().join(name)
+        self.drive.path().join(name)
     }
 
     pub(crate) fn contents(&self) -> BTreeMap<PathBuf, Vec<u8>> {
