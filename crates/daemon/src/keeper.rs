@@ -99,6 +99,9 @@ impl Keeper {
             tracing::warn!("changes in {} go unnoticed: {error}", root.display());
         });
         self.hub.set_presence(self.library.id, Presence::Online);
+        if let Err(error) = self.hub.redraw_lost(self.library.id) {
+            tracing::error!("could not check the thumbnails: {error}");
+        }
         let mut scopes = Scopes::everything();
         loop {
             if !self.is_connected(root) {

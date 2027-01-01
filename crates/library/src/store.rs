@@ -330,6 +330,41 @@ impl Store {
         finish(transaction, &groups, before)
     }
 
+    pub fn versions(&self) -> Result<HashMap<ItemId, u32>> {
+        let mut query = self
+            .connection
+            .prepare_cached("SELECT id, bytes, modified, inode FROM files")?;
+        let versions = query.query_map([], |row| {
+            Ok((ItemId(row.get(0)?), version(&stamp(row, 1)?)))
+        })?;
+        Ok(versions.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn thumbnails(&self, library: LibraryId) -> Result<Vec<(ItemId, u32)>> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT id, thumbnail FROM files WHERE library = ?1 AND thumbnail <> ?2",
+        )?;
+        let thumbnails = query.query_map(params![library.0, FAILED], |row| {
+            Ok((ItemId(row.get(0)?), row.get(1)?))
+        })?;
+        Ok(thumbnails.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn forget_thumbnails(&mut self, items: &[ItemId]) -> Result<Change> {
+        let transaction = self.connection.transaction()?;
+        let mut groups = BTreeSet::new();
+        for id in items {
+            groups.extend(group_of(&transaction, *id)?);
+        }
+        let before = visible(&transaction, &groups)?;
+        for id in items {
+            transaction
+                .prepare_cached("UPDATE files SET thumbnail = NULL WHERE id = ?1")?
+                .execute([id.0])?;
+        }
+        finish(transaction, &groups, before)
+    }
+
     pub fn items(&self) -> Result<Vec<Item>> {
         let mut query = self.connection.prepare_cached(ITEM)?;
         let items = query.query_map([], item)?;

@@ -5,10 +5,10 @@
 
 use std::fs;
 
-use blikk_core::item::{Presence, Thumbnail};
+use blikk_core::item::{ItemId, Presence, Thumbnail};
 use blikk_core::protocol::{Request, Response};
 
-use crate::bench::Bench;
+use crate::bench::{Bench, wait_until};
 
 #[test]
 fn an_added_library_appears_with_thumbnails_and_stays_untouched() {
@@ -68,6 +68,44 @@ fn a_restart_keeps_everything_and_finds_what_it_missed() {
 
     assert_eq!(view.albums[0].name, "Norway");
     assert_eq!(view.albums[0].items.len(), 1);
+}
+
+#[test]
+fn lost_thumbnails_are_drawn_again_and_leftovers_removed() {
+    let mut bench = Bench::start();
+    bench.photo("a.jpg", 1);
+    let mut view = bench.view();
+    bench.add_library(&view);
+    view.wait_for_thumbnails(1);
+    let item = view.items()[0].clone();
+    let Thumbnail::Ready { version } = item.thumbnail else {
+        panic!("no thumbnail for {item:?}");
+    };
+    let thumbnail = bench.paths.thumbnail(item.id, version);
+    let leftover = bench.paths.thumbnail(ItemId(77), 5);
+    fs::rename(&thumbnail, &leftover).unwrap();
+
+    bench.kill_and_restart();
+    bench.view().wait_for_thumbnails(1);
+
+    wait_until("drawing it again", || thumbnail.exists());
+    wait_until("removing the leftover", || !leftover.exists());
+}
+
+#[test]
+fn a_photo_with_the_wrong_name_is_converted() {
+    let bench = Bench::start();
+    let named = bench.photo("scan.tiff", 1).with_extension("jpg");
+    fs::rename(named.with_extension("tiff"), &named).unwrap();
+    let mut view = bench.view();
+    bench.add_library(&view);
+    view.wait_for_thumbnails(1);
+
+    let Ok(Response::Opened(opened)) = view.ask(Request::Open(view.items()[0].id)) else {
+        panic!("the photo did not open");
+    };
+    assert_ne!(opened.display, named);
+    assert!(image::open(opened.display).is_ok());
 }
 
 #[test]

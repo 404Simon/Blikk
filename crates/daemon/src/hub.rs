@@ -15,6 +15,7 @@ use blikk_library::scope::Scopes;
 use blikk_library::store::{self, Files, Job, Store, StoredLibrary, version};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 
+use crate::cache;
 use crate::drives::{self, Drives, Filesystem};
 use crate::keeper::{self, Signal};
 use crate::pool::Pool;
@@ -264,6 +265,21 @@ impl Hub {
         self.change_items(|store| store.drawn(results))
     }
 
+    pub(crate) fn versions(&self) -> Result<HashMap<ItemId, u32>, Error> {
+        Ok(self.state().store.versions()?)
+    }
+
+    pub(crate) fn redraw_lost(&self, library: LibraryId) -> Result<(), Error> {
+        let mut thumbnails = self.state().store.thumbnails(library)?;
+        thumbnails.retain(|(id, version)| !self.paths.thumbnail(*id, *version).exists());
+        if thumbnails.is_empty() {
+            return Ok(());
+        }
+        tracing::info!("drawing {} lost thumbnails again", thumbnails.len());
+        let lost: Vec<_> = thumbnails.into_iter().map(|(id, _)| id).collect();
+        self.change_items(|store| store.forget_thumbnails(&lost))
+    }
+
     pub(crate) fn to_inspect(&self, library: LibraryId, limit: u32) -> Result<Vec<Job>, Error> {
         Ok(self.state().store.to_inspect(library, limit)?)
     }
@@ -310,7 +326,7 @@ impl Hub {
         if Class::of(file) == Some(Class::Video) || blikk_media::is_shown_directly(file)? {
             return Ok(file.to_owned());
         }
-        let target = self.cached("display", id, files, "jpg");
+        let target = self.cached(cache::DISPLAY, id, files, "jpg");
         self.produce(target, |target| Task::Convert {
             file: file.to_owned(),
             target,
@@ -330,7 +346,7 @@ impl Hub {
         let Some(start) = files.motion else {
             return Ok(None);
         };
-        let target = self.cached("motion", id, files, "mp4");
+        let target = self.cached(cache::MOTION, id, files, "mp4");
         self.produce(target, |target| Task::ExtractMotion {
             file: file.to_owned(),
             start,
@@ -340,10 +356,10 @@ impl Hub {
     }
 
     fn cached(&self, folder: &str, id: ItemId, files: &Files, extension: &str) -> PathBuf {
-        let version = version(&files.stamp);
+        let name = cache::name(id, version(&files.stamp));
         self.paths
             .cache
-            .join(format!("{folder}/{}-{version:08x}.{extension}", id.0))
+            .join(format!("{folder}/{name}.{extension}"))
     }
 
     fn produce(

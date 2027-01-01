@@ -209,6 +209,14 @@ impl Bench {
     }
 }
 
+pub(crate) fn wait_until(what: &str, is_done: impl Fn() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !is_done() {
+        assert!(Instant::now() < deadline, "{what} did not happen");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 impl Drop for Bench {
     fn drop(&mut self) {
         self.stop();

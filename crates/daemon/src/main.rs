@@ -1,3 +1,4 @@
+mod cache;
 mod confine;
 mod drives;
 mod hub;
@@ -54,6 +55,7 @@ fn serve() -> Result<(), Box<dyn Error>> {
         .ok();
     let pool = Pool::start(&paths.cache)?;
     let hub = Arc::new(Hub::open(paths, pool, drives)?);
+    cache::tidy(&hub);
     volumes::watch(&hub)?;
     Hub::keep_libraries(&hub)?;
     drives::watch(&hub);
