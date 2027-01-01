@@ -4,6 +4,7 @@
 )]
 
 use std::fs;
+use std::thread;
 
 use blikk_core::item::{ItemId, Presence, Thumbnail};
 use blikk_core::protocol::{Request, Response};
@@ -106,6 +107,25 @@ fn a_photo_with_the_wrong_name_is_converted() {
     };
     assert_ne!(opened.display, named);
     assert!(image::open(opened.display).is_ok());
+}
+
+#[test]
+fn a_photo_can_be_opened_many_times_at_once() {
+    let bench = Bench::start();
+    for number in 0..10 {
+        bench.photo(&format!("{number}.tiff"), number);
+    }
+    let mut view = bench.view();
+    bench.add_library(&view);
+    view.wait_for_thumbnails(10);
+
+    for item in view.items() {
+        let answers = thread::scope(|scope| {
+            let asking = [(); 6].map(|()| scope.spawn(|| bench.view().ask(Request::Open(item.id))));
+            asking.map(|asked| asked.join().unwrap())
+        });
+        assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    }
 }
 
 #[test]

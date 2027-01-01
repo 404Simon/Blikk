@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use blikk_core::item::{
     Album, Drive, Inspection, ItemId, Library, LibraryId, Place, Presence, Progress,
@@ -49,6 +49,8 @@ pub(crate) struct Hub {
     pub(crate) pool: Pool,
     pub(crate) drives: Option<Drives>,
     state: Mutex<State>,
+    producing: Mutex<HashSet<PathBuf>>,
+    produced: Condvar,
 }
 
 struct State {
@@ -80,11 +82,19 @@ impl Hub {
             pool,
             drives,
             state: Mutex::new(state),
+            producing: Mutex::default(),
+            produced: Condvar::new(),
         })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn producing(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
+        self.producing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn keep_libraries(hub: &Arc<Self>) -> Result<(), Error> {
@@ -367,10 +377,20 @@ impl Hub {
         target: PathBuf,
         task: impl FnOnce(PathBuf) -> Task,
     ) -> Result<PathBuf, Error> {
+        let producing = self.producing();
+        let mut producing = self
+            .produced
+            .wait_while(producing, |producing| producing.contains(&target))
+            .unwrap_or_else(PoisonError::into_inner);
         if target.exists() {
             return Ok(target);
         }
-        match self.pool.run(task(target.clone())) {
+        producing.insert(target.clone());
+        drop(producing);
+        let outcome = self.pool.run(task(target.clone()));
+        self.producing().remove(&target);
+        self.produced.notify_all();
+        match outcome {
             Outcome::Written | Outcome::Inspected(_) => Ok(target),
             Outcome::Failed(reason) => Err(Error::Unreadable(reason)),
         }
