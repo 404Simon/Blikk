@@ -2,28 +2,36 @@
 set -euo pipefail
 
 folder=$(realpath "$1")
-seconds=2
+pause=2
+longest_busy=10
 most_processor=5
-declare -A most_memory=([blikk]=48 [blikk-desktop]=256)
+declare -A most_memory=([blikk]=48 [blikk-desktop]=256 [worker]=1024)
 declare -A before=()
 declare -A busy=()
 ticks_per_second=$(getconf CLK_TCK)
 
-while sleep "$seconds"; do
+while sleep "$pause"; do
+    workers=$(pgrep -fc "^$folder/blikk worker" || true)
     for process in $(pgrep -f "^$folder/" || true); do
-        name=$(basename "$(readlink "/proc/$process/exe")") || continue
+        program=$(readlink "/proc/$process/exe") || continue
+        name=$(basename "$program")
+        [[ -v most_memory[$name] ]] || continue
         [[ $(tr '\0' ' ' <"/proc/$process/cmdline") == *" worker "* ]] && name=worker
         read -ra stat < <(sed 's/.*) //' "/proc/$process/stat") || continue
         memory=$(awk '/^RssAnon/ { print int($2 / 1024) }' "/proc/$process/status") || continue
         ticks=$((stat[11] + stat[12]))
-        processor=$(((ticks - ${before[$process]:-$ticks}) * 100 / ticks_per_second / seconds))
+        processor=$(((ticks - ${before[$process]:-$ticks}) * 100 / ticks_per_second / pause))
         before[$process]=$ticks
-        busy[$process]=$((processor > most_processor ? ${busy[$process]:-0} + seconds : 0))
         remark=
-        ((busy[$process] >= 10)) && remark+=" busy for ${busy[$process]} s"
-        ((memory > ${most_memory[$name]:-1024})) && remark+=" over ${most_memory[$name]:-1024} MB"
-        if [[ -n $remark ]] || ((processor > most_processor)); then
-            printf 'usage: %-13s %4d%% %5d MB%s\n' "$name" "$processor" "$memory" "$remark"
+        if [[ $name == blikk ]] && ((workers == 0 && processor > most_processor)); then
+            busy[$process]=$((${busy[$process]:-0} + pause))
+            ((busy[$process] >= longest_busy)) && remark+=" busy for ${busy[$process]} s without work"
+        else
+            busy[$process]=0
+        fi
+        ((memory > most_memory[$name])) && remark+=" over ${most_memory[$name]} MB"
+        if [[ -n $remark ]]; then
+            printf 'usage: %s %d%% %d MB:%s\n' "$name" "$processor" "$memory" "$remark"
         fi
     done
 done

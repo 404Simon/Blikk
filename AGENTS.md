@@ -20,7 +20,7 @@ A photo and video viewer for Linux desktops. A service indexes libraries, the ap
 ## Performance
 
 - `just dev` runs the app and the service on their own data in `target/dev-home`. It logs how long the service needs for each step, and Rune warns about slow frames and about redrawing at rest.
-- While it runs, `scripts/watch-usage` prints every process that uses the processor or too much memory. `busy for … s` without an import running is a bug.
+- While it runs, `scripts/watch-usage` stays silent until a process uses too much memory or the service is busy without work. Every line it prints is a bug.
 - `just profile blikk daemon` and `just profile blikk-desktop` record a release build with samply.
 - Tests in `budget.rs` fail when the idle service uses processor time or too much memory.
 

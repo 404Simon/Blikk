@@ -17,6 +17,12 @@ export XDG_CONFIG_HOME=$home/config XDG_RUNTIME_DIR=$home/runtime
 export BLIKK_LOG=${BLIKK_LOG:-debug}
 
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+socket=$home/runtime/blikk/socket
+rm -f "$socket"
 "$PWD/target/debug/blikk" daemon &
+until [[ -S $socket ]]; do
+    kill -0 $!
+    sleep 0.02
+done
 scripts/watch-usage target/debug &
 "$PWD/target/debug/blikk-desktop"
