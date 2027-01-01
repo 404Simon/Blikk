@@ -1,0 +1,270 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "these tests act as the user of a library"
+)]
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::reconcile::reconcile;
+use crate::scan::scan;
+use crate::store::{Inspection, Store};
+use blikk_core::item::{Item, ItemId, Kind, LibraryId, LocalTime, Place, Size};
+use blikk_core::timeline::Timeline;
+use proptest::prelude::*;
+use tempfile::TempDir;
+
+struct Bench {
+    folder: TempDir,
+    store: Store,
+    library: LibraryId,
+    timeline: Timeline,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("pictures")).unwrap();
+        let mut store = Store::open(&folder.path().join("index.db")).unwrap();
+        let place = Place::Folder(folder.path().join("pictures"));
+        let library = store.add_library("Pictures", &place).unwrap();
+        Self {
+            folder,
+            store,
+            library,
+            timeline: Timeline::default(),
+        }
+    }
+
+    fn pictures(&self) -> PathBuf {
+        self.folder.path().join("pictures")
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let path = self.pictures().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn scan(&mut self) {
+        let found = scan(&self.pictures(), Path::new("")).unwrap().found;
+        let plan = reconcile(self.store.known(self.library).unwrap(), found);
+        let change = self.store.apply(self.library, &plan).unwrap();
+        self.timeline.apply(change);
+    }
+
+    fn inspect(&mut self, limit: u32) {
+        let jobs = self.store.to_inspect(self.library, limit).unwrap();
+        let results: Vec<_> = jobs
+            .into_iter()
+            .map(|job| {
+                let is_clip = job.path.extension().is_some_and(|name| name == "mov");
+                let inspection = Inspection {
+                    taken: LocalTime(job.stamp.bytes.cast_signed()),
+                    size: Some(Size {
+                        width: 40,
+                        height: 30,
+                    }),
+                    milliseconds: is_clip.then_some(3_000),
+                    motion: None,
+                };
+                (job, inspection)
+            })
+            .collect();
+        self.timeline.apply(self.store.inspected(&results).unwrap());
+    }
+
+    fn update(&mut self) {
+        self.scan();
+        self.inspect(u32::MAX);
+    }
+
+    fn reopen(&mut self) {
+        self.store = Store::open(&self.folder.path().join("index.db")).unwrap();
+        self.timeline = Timeline::new(self.store.items().unwrap());
+    }
+
+    fn items(&self) -> &[Item] {
+        self.timeline.items()
+    }
+
+    fn only(&self) -> &Item {
+        assert_eq!(self.items().len(), 1);
+        &self.items()[0]
+    }
+
+    fn files(&self) -> BTreeSet<PathBuf> {
+        let known = self.store.known(self.library).unwrap();
+        known.into_iter().map(|known| known.path).collect()
+    }
+}
+
+#[test]
+fn a_raw_and_a_photo_with_the_same_name_are_one_item() {
+    let mut bench = Bench::new();
+    bench.write("P1.RW2", "raw");
+    bench.update();
+    let raw = bench.only().id;
+
+    bench.write("P1.JPG", "photo");
+    bench.update();
+    let photo = bench.only().id;
+    assert_ne!(photo, raw);
+
+    fs::remove_file(bench.pictures().join("P1.JPG")).unwrap();
+    bench.update();
+    assert_eq!(bench.only().id, raw);
+}
+
+#[test]
+fn a_short_clip_beside_a_photo_makes_it_live() {
+    let mut bench = Bench::new();
+    bench.write("IMG_1.HEIC", "photo");
+    bench.write("IMG_1.mov", "clip");
+    bench.update();
+
+    let item = bench.only();
+    assert_eq!(item.kind, Kind::Live);
+    let files = bench.store.files(item.id).unwrap().unwrap();
+    assert_eq!(files.path, Path::new("IMG_1.HEIC"));
+    assert_eq!(files.clip.unwrap(), Path::new("IMG_1.mov"));
+}
+
+#[test]
+fn an_album_keeps_a_photo_that_was_moved() {
+    let mut bench = Bench::new();
+    bench.write("a.jpg", "photo");
+    bench.update();
+    let id = bench.only().id;
+    bench.store.create_album("Norway", &[id]).unwrap();
+
+    fs::create_dir(bench.pictures().join("trip")).unwrap();
+    fs::rename(
+        bench.pictures().join("a.jpg"),
+        bench.pictures().join("trip/b.jpg"),
+    )
+    .unwrap();
+    bench.update();
+
+    assert_eq!(bench.store.albums().unwrap()[0].items, [id]);
+    assert_eq!(
+        bench.store.files(id).unwrap().unwrap().path,
+        Path::new("trip/b.jpg")
+    );
+}
+
+#[test]
+fn files_that_swap_names_keep_their_identities() {
+    let mut bench = Bench::new();
+    bench.write("a.jpg", "first");
+    bench.write("b.jpg", "second one");
+    bench.update();
+
+    let pictures = bench.pictures();
+    fs::rename(pictures.join("a.jpg"), pictures.join("c.jpg")).unwrap();
+    fs::rename(pictures.join("b.jpg"), pictures.join("a.jpg")).unwrap();
+    fs::rename(pictures.join("c.jpg"), pictures.join("b.jpg")).unwrap();
+    bench.update();
+
+    assert_eq!(bench.items().len(), 2);
+}
+
+#[test]
+fn a_forgotten_library_takes_its_items_along() {
+    let mut bench = Bench::new();
+    bench.write("a.jpg", "photo");
+    bench.update();
+
+    let change = bench.store.forget_library(bench.library).unwrap();
+    bench.timeline.apply(change);
+
+    assert_eq!(bench.items(), []);
+    assert_eq!(bench.store.items().unwrap(), []);
+}
+
+#[test]
+fn an_unreadable_folder_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let bench = Bench::new();
+    bench.write("locked/a.jpg", "photo");
+    let locked = bench.pictures().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let scan = scan(&bench.pictures(), Path::new("")).unwrap();
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(scan.found, []);
+    assert_eq!(scan.unreadable, [PathBuf::from("locked")]);
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Write(String, String),
+    Move(String, String),
+    Remove(String),
+    Scan,
+    Inspect(u32),
+    Restart,
+}
+
+fn path() -> impl Strategy<Value = String> {
+    "(x/|y/)?[ab]\\.(jpg|png|rw2|mov)"
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        4 => (path(), "[a-z]{1,9}").prop_map(|(path, content)| Step::Write(path, content)),
+        3 => (path(), path()).prop_map(|(from, to)| Step::Move(from, to)),
+        2 => path().prop_map(Step::Remove),
+        3 => Just(Step::Scan),
+        2 => (1..4_u32).prop_map(Step::Inspect),
+        1 => Just(Step::Restart),
+    ]
+}
+
+fn without_ids(items: &[Item]) -> Vec<Item> {
+    let mut items: Vec<_> = items
+        .iter()
+        .map(|item| Item {
+            id: ItemId(0),
+            ..item.clone()
+        })
+        .collect();
+    items.sort_by_key(|item| format!("{item:?}"));
+    items
+}
+
+proptest! {
+    #[test]
+    fn the_index_always_ends_up_like_a_fresh_scan(steps in prop::collection::vec(step(), 1..40)) {
+        let mut bench = Bench::new();
+        for step in steps {
+            let pictures = bench.pictures();
+            match step {
+                Step::Write(path, content) => bench.write(&path, &content),
+                Step::Move(from, to) => {
+                    let to = pictures.join(to);
+                    fs::create_dir_all(to.parent().unwrap()).unwrap();
+                    drop(fs::rename(pictures.join(from), to));
+                }
+                Step::Remove(path) => drop(fs::remove_file(pictures.join(path))),
+                Step::Scan => bench.scan(),
+                Step::Inspect(limit) => bench.inspect(limit),
+                Step::Restart => bench.reopen(),
+            }
+        }
+        bench.update();
+        let stored = Timeline::new(bench.store.items().unwrap());
+        prop_assert_eq!(bench.items(), stored.items());
+
+        let updated = (bench.files(), without_ids(bench.items()));
+        let fresh_library = bench.store.forget_library(bench.library).unwrap();
+        bench.timeline.apply(fresh_library);
+        bench.library = bench.store.add_library("Fresh", &Place::Folder(bench.pictures())).unwrap();
+        bench.update();
+        let library = LibraryId(1);
+        let fresh: Vec<_> = bench.items().iter().map(|item| Item { library, ..item.clone() }).collect();
+        prop_assert_eq!(updated, (bench.files(), without_ids(&fresh)));
+    }
+}

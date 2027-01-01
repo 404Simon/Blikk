@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b78880fdea4f27a31f5c10e8a0cfc82b4b2085be2892499a57aa3672fd16e790 # shrinks to steps = [Write("y/b.jpg", "a"), Scan, Write("y/b.mov", "a"), Write("y/b.png", "aa")]

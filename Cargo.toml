@@ -53,8 +53,13 @@ use_self = "deny"
 wildcard_enum_match_arm = "deny"
 
 [workspace.dependencies]
+blikk-core = { path = "crates/core" }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
+tempfile = "3"
 thiserror = "2"
 
 [profile.dev]
