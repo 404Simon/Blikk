@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader, Cursor, Read, Seek};
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
 use blikk_core::item::Size;
@@ -50,11 +50,12 @@ pub(crate) fn inspect(path: &Path) -> Result<Known> {
             }
         }
         Format::Raw => {
-            let preview = raw::preview(path)?;
-            let header = jpeg::header(preview.as_slice())?;
+            let mut preview = raw::preview(path, None)?;
+            let size = jpeg::header(&mut preview)?.size;
+            preview.rewind()?;
             Known {
-                size: header.size,
-                taken: time::photographed(&mut Cursor::new(preview))
+                size,
+                taken: time::photographed(&mut preview)
                     .or_else(|| time::photographed(&mut BufReader::new(File::open(path).ok()?))),
                 milliseconds: None,
                 motion: None,
@@ -85,7 +86,7 @@ pub(crate) fn inspect(path: &Path) -> Result<Known> {
 pub(crate) fn load(path: &Path, edge: Option<u32>) -> Result<RgbImage> {
     match format(path)? {
         Format::Jpeg => load_jpeg(BufReader::new(File::open(path)?), edge),
-        Format::Raw => load_jpeg(Cursor::new(raw::preview(path)?), edge),
+        Format::Raw => load_jpeg(raw::preview(path, edge)?, edge),
         Format::Heif => heif::load(path),
         Format::Other => {
             let mut decoder = ImageReader::open(path)?

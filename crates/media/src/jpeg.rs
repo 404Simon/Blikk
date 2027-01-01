@@ -1,4 +1,4 @@
-use std::io::{Cursor, Read};
+use std::io::Read;
 
 use blikk_core::item::Size;
 use image::metadata::Orientation;
@@ -55,8 +55,4 @@ fn orientation<R: Read>(decoder: &Decoder<R>) -> Orientation {
         .exif_data()
         .and_then(Orientation::from_exif_chunk)
         .unwrap_or(Orientation::NoTransforms)
-}
-
-pub(crate) fn dimensions(bytes: &[u8]) -> Option<Size> {
-    header(Cursor::new(bytes)).ok().map(|header| header.size)
 }

@@ -255,6 +255,8 @@ proptest! {
         start in prop::sample::select(vec![b"II*\0\x08\0\0\0".to_vec(), b"MM\0*\0\0\0\x08".to_vec(), b"FUJIFILMCCD-RAW".to_vec()]),
         rest in prop::collection::vec(any::<u8>(), 0..400),
     ) {
-        raw::largest_jpeg(&[start, rest].concat());
+        let folder = Folder::new();
+        let path = folder.write("a.rw2", &[start, rest].concat());
+        drop(raw::preview(&path, None));
     }
 }

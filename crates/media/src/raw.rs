@@ -1,14 +1,18 @@
 use std::collections::HashSet;
-use std::fs;
+use std::fs::File;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
+
+use blikk_core::item::Size;
 
 use crate::{Error, Result, jpeg};
 
 const EXTENSIONS: [&str; 10] = [
     "arw", "cr2", "dng", "nef", "orf", "pef", "raf", "rw2", "rwl", "srw",
 ];
-const FUJIFILM: &[u8] = b"FUJIFILMCCD-RAW";
+const FUJIFILM: &[u8; 15] = b"FUJIFILMCCD-RAW";
 const MOST_FOLDERS: usize = 64;
 
 const STRIP_OFFSETS: u16 = 0x0111;
@@ -24,37 +28,88 @@ pub(crate) fn is_raw(path: &Path) -> bool {
         .is_some_and(|extension| EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
-pub(crate) fn preview(path: &Path) -> Result<Vec<u8>> {
-    let bytes = fs::read(path)?;
-    largest_jpeg(&bytes)
-        .map(<[u8]>::to_vec)
-        .ok_or(Error::NoPicture)
+pub(crate) fn preview(path: &Path, edge: Option<u32>) -> Result<BufReader<Section>> {
+    let file = File::open(path)?;
+    let mut previews = previews(&file);
+    previews.sort_by_key(|(size, _)| u64::from(size.width) * u64::from(size.height));
+    let is_enough = |size: &Size| edge.is_some_and(|edge| size.width.max(size.height) >= edge);
+    let smallest = previews.iter().find(|(size, _)| is_enough(size));
+    let (_, range) = smallest
+        .or_else(|| previews.last())
+        .ok_or(Error::NoPicture)?;
+    Ok(BufReader::new(Section::new(file, range.clone())))
 }
 
-pub(crate) fn largest_jpeg(bytes: &[u8]) -> Option<&[u8]> {
-    embedded(bytes)
+fn previews(file: &File) -> Vec<(Size, Range<u64>)> {
+    embedded(file)
         .into_iter()
-        .filter_map(|range| bytes.get(range))
-        .filter(|jpeg| jpeg.starts_with(&[0xff, 0xd8]))
-        .filter_map(|jpeg| {
-            let size = jpeg::dimensions(jpeg)?;
-            Some((u64::from(size.width) * u64::from(size.height), jpeg))
+        .filter_map(|range| {
+            let section = Section::new(file.try_clone().ok()?, range.clone());
+            let header = jpeg::header(BufReader::new(section)).ok()?;
+            Some((header.size, range))
         })
-        .max_by_key(|(area, _)| *area)
-        .map(|(_, jpeg)| jpeg)
+        .collect()
 }
 
-fn embedded(bytes: &[u8]) -> Vec<Range<usize>> {
-    if bytes.starts_with(FUJIFILM) {
+pub(crate) struct Section {
+    file: File,
+    range: Range<u64>,
+    position: u64,
+}
+
+impl Section {
+    const fn new(file: File, range: Range<u64>) -> Self {
+        Self {
+            file,
+            range,
+            position: 0,
+        }
+    }
+}
+
+impl Read for Section {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let at = self.range.start.saturating_add(self.position);
+        let left = usize::try_from(self.range.end.saturating_sub(at)).unwrap_or(usize::MAX);
+        let length = left.min(buffer.len());
+        let read = self
+            .file
+            .read_at(buffer.get_mut(..length).unwrap_or_default(), at)?;
+        self.position = self
+            .position
+            .saturating_add(u64::try_from(read).map_err(io::Error::other)?);
+        Ok(read)
+    }
+}
+
+impl Seek for Section {
+    fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
+        let length = self.range.end.saturating_sub(self.range.start);
+        let position = match target {
+            SeekFrom::Start(position) => Some(position),
+            SeekFrom::End(offset) => length.checked_add_signed(offset),
+            SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
+        };
+        self.position = position.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.position)
+    }
+}
+
+fn embedded(file: &File) -> Vec<Range<u64>> {
+    let mut start = [0; FUJIFILM.len()];
+    if file.read_exact_at(&mut start, 0).is_err() {
+        return Vec::new();
+    }
+    if start == *FUJIFILM {
         let fuji = Tiff {
-            bytes,
+            file,
             is_little: false,
         };
         return span(fuji.long(84), fuji.long(88)).into_iter().collect();
     }
     let tiff = Tiff {
-        bytes,
-        is_little: bytes.starts_with(b"II"),
+        file,
+        is_little: start.starts_with(b"II"),
     };
     let mut ranges = Vec::new();
     let mut visited = HashSet::new();
@@ -68,22 +123,24 @@ fn embedded(bytes: &[u8]) -> Vec<Range<usize>> {
     ranges
 }
 
-fn span(start: Option<usize>, length: Option<usize>) -> Option<Range<usize>> {
+fn span(start: Option<u64>, length: Option<u64>) -> Option<Range<u64>> {
     let start = start?;
     Some(start..start.checked_add(length?)?)
 }
 
 struct Tiff<'a> {
-    bytes: &'a [u8],
+    file: &'a File,
     is_little: bool,
 }
 
 impl Tiff<'_> {
-    fn array<const N: usize>(&self, at: usize) -> Option<[u8; N]> {
-        self.bytes.get(at..)?.first_chunk().copied()
+    fn array<const N: usize>(&self, at: u64) -> Option<[u8; N]> {
+        let mut bytes = [0; N];
+        self.file.read_exact_at(&mut bytes, at).ok()?;
+        Some(bytes)
     }
 
-    fn short(&self, at: usize) -> Option<u16> {
+    fn short(&self, at: u64) -> Option<u16> {
         let bytes = self.array(at)?;
         Some(if self.is_little {
             u16::from_le_bytes(bytes)
@@ -92,24 +149,24 @@ impl Tiff<'_> {
         })
     }
 
-    fn long(&self, at: usize) -> Option<usize> {
+    fn long(&self, at: u64) -> Option<u64> {
         let bytes = self.array(at)?;
         let value = if self.is_little {
             u32::from_le_bytes(bytes)
         } else {
             u32::from_be_bytes(bytes)
         };
-        usize::try_from(value).ok()
+        Some(value.into())
     }
 
-    fn folder(&self, at: usize, folders: &mut Vec<usize>, ranges: &mut Vec<Range<usize>>) {
-        let Some(entries) = self.short(at).map(usize::from) else {
+    fn folder(&self, at: u64, folders: &mut Vec<u64>, ranges: &mut Vec<Range<u64>>) {
+        let Some(entries) = self.short(at) else {
             return;
         };
         let mut strip = (None, None);
         let mut jpeg = (None, None);
         let first = at.saturating_add(2);
-        for entry in (first..).step_by(12).take(entries) {
+        for entry in (first..).step_by(12).take(entries.into()) {
             let Some(tag) = self.short(entry) else {
                 return;
             };
@@ -125,15 +182,16 @@ impl Tiff<'_> {
                 SUB_FOLDERS if count == Some(1) => folders.extend(value),
                 SUB_FOLDERS => {
                     let list = value.unwrap_or_default();
-                    let list = (list..).step_by(4).take(count.unwrap_or_default());
-                    folders.extend(list.take(MOST_FOLDERS).filter_map(|at| self.long(at)));
+                    let end = list.saturating_add(count.unwrap_or_default().saturating_mul(4));
+                    let list = (list..end).step_by(4).take(MOST_FOLDERS);
+                    folders.extend(list.filter_map(|at| self.long(at)));
                 }
                 _ => {}
             }
         }
         ranges.extend(span(strip.0, strip.1));
         ranges.extend(span(jpeg.0, jpeg.1));
-        let next = entries.saturating_mul(12).saturating_add(first);
+        let next = u64::from(entries).saturating_mul(12).saturating_add(first);
         folders.extend(self.long(next));
     }
 }
