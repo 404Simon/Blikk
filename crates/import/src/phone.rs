@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use blikk_core::fingerprint::Fingerprint;
 use blikk_library::class::{Class, kind};
+use blikk_library::scan::is_hidden;
 use futures_executor::block_on;
 use jiff::civil;
 use jiff::tz::TimeZone;
@@ -150,7 +152,7 @@ impl Source for Phone {
                 listing.left_out.unreadable.push(folder.path.clone());
             }
             for object in children.objects {
-                if object.filename.starts_with('.') {
+                if is_hidden(OsStr::new(&object.filename)) {
                     continue;
                 }
                 let path = folder.path.join(&object.filename);

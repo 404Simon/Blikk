@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, DirEntry, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -15,6 +16,8 @@ const STABLE_INODES: [u32; 5] = [
     0xf2f5_2010,
     0x0102_1994,
 ];
+
+const WINDOWS_ONLY: [&str; 2] = ["$RECYCLE.BIN", "System Volume Information"];
 
 #[derive(Debug, Default)]
 pub struct Scan {
@@ -46,6 +49,13 @@ pub fn modified(metadata: &Metadata) -> i64 {
         .mtime()
         .saturating_mul(1_000_000_000)
         .saturating_add(metadata.mtime_nsec())
+}
+
+pub fn is_hidden(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
+        || WINDOWS_ONLY
+            .iter()
+            .any(|hidden| name.eq_ignore_ascii_case(hidden))
 }
 
 fn is_gone(error: &io::Error) -> bool {
@@ -94,7 +104,7 @@ impl Walk<'_> {
 
     fn entry(&mut self, folder: &Path, entry: &DirEntry) {
         let name = entry.file_name();
-        if name.as_encoded_bytes().starts_with(b".") {
+        if is_hidden(&name) {
             return;
         }
         let path = folder.join(name);

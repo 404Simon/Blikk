@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use blikk_core::item::{Inspection, LocalTime, Place, Presence, Progress};
 use blikk_library::reconcile::reconcile;
-use blikk_library::scan::scan;
+use blikk_library::scan::{is_hidden, scan};
 use blikk_library::scope::Scopes;
 use blikk_library::store::{Job, StoredLibrary, version};
 use crossbeam_channel::{Receiver, Sender, never, select, tick, unbounded};
@@ -220,7 +220,7 @@ impl Keeper {
             Signal::Touched(paths) => {
                 for path in paths {
                     if let Ok(path) = path.strip_prefix(root)
-                        && !is_hidden(path)
+                        && !path.iter().any(is_hidden)
                     {
                         touched.add(path.to_owned());
                     }
@@ -316,11 +316,6 @@ impl Keeper {
             .collect();
         self.hub.drawn(&results)
     }
-}
-
-fn is_hidden(path: &Path) -> bool {
-    path.iter()
-        .any(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
 pub(crate) fn is_empty(folder: &Path) -> bool {
