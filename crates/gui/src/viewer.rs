@@ -371,10 +371,7 @@ fn stage(
         layers.extend(shown.map(|image| layer().pixels_fit(image.pixels(), SurfaceFit::Fit)));
     }
     if let Some(clip) = &viewer.clip
-        && !matches!(
-            clip.player.state(),
-            PlayerState::Loading | PlayerState::Failed(_)
-        )
+        && !matches!(clip.player.state(), PlayerState::Failed(_))
     {
         layers.push(layer().video(&clip.player, SurfaceFit::Fit));
     }

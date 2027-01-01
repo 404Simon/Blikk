@@ -15,6 +15,7 @@ use blikk_core::item::{
 };
 use blikk_core::paths::Paths;
 use blikk_core::protocol::{Envelope, Event, Frame, Hello, Opened, Request, Response, Snapshot};
+use gstreamer::prelude::*;
 use image::{Rgb, RgbImage};
 use rune::prefs::Prefs;
 use rune::{A11yAuditOptions, A11yAuditRule, ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
@@ -35,7 +36,7 @@ pub(super) struct Bench {
     service: UnixStream,
     requests: Receiver<Envelope>,
     answered: u64,
-    _folder: TempDir,
+    folder: TempDir,
 }
 
 pub(super) fn library(id: i64, presence: Presence) -> Library {
@@ -129,7 +130,7 @@ impl Bench {
             service,
             requests,
             answered: 0,
-            _folder: folder,
+            folder,
         };
         bench.tell(Event::Snapshot(snapshot));
         bench.wait_until("loading", |bench| bench.rt.state.is_loaded);
@@ -153,6 +154,32 @@ impl Bench {
         frame::write(&mut self.service, &Frame::Reply { id, answer }).unwrap();
         thread::sleep(Duration::from_millis(20));
         self.settle();
+    }
+
+    pub(super) fn video(&self) -> PathBuf {
+        gstreamer::init().unwrap();
+        let path = self.folder.path().join("video.mov");
+        let pipeline = gstreamer::parse::launch(&format!(
+            "videotestsrc num-buffers=90 ! video/x-raw,width=64,height=48,framerate=30/1
+             ! jpegenc ! qtmux ! filesink location=\"{}\"",
+            path.display()
+        ))
+        .unwrap();
+        pipeline.set_state(gstreamer::State::Playing).unwrap();
+        let ended = pipeline.bus().unwrap().timed_pop_filtered(
+            gstreamer::ClockTime::from_seconds(5),
+            &[gstreamer::MessageType::Eos, gstreamer::MessageType::Error],
+        );
+        pipeline.set_state(gstreamer::State::Null).unwrap();
+        assert_eq!(ended.unwrap().type_(), gstreamer::MessageType::Eos);
+        path
+    }
+
+    pub(super) fn play(&mut self, seconds: f64) {
+        let until = self.rt.clock() + seconds;
+        while self.rt.clock() < until {
+            self.rt.frame(FRAME);
+        }
     }
 
     pub(super) fn answer_open(&mut self) -> ItemId {
