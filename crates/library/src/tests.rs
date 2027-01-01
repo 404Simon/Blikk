@@ -7,8 +7,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::reconcile::reconcile;
+use crate::reconcile::{Plan, reconcile};
 use crate::scan::scan;
+use crate::scope::Scopes;
 use crate::store::Store;
 use blikk_core::item::{Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Size};
 use blikk_core::timeline::Timeline;
@@ -48,8 +49,12 @@ impl Bench {
     }
 
     fn scan(&mut self) {
-        let found = scan(&self.pictures(), Path::new("")).unwrap().found;
-        let plan = reconcile(self.store.known(self.library).unwrap(), found);
+        self.scan_only(&Scopes::everything());
+    }
+
+    fn scan_only(&mut self, scopes: &Scopes) {
+        let found = scan(&self.pictures(), scopes).unwrap().found;
+        let plan = reconcile(self.store.known(self.library, scopes).unwrap(), found);
         let change = self.store.apply(self.library, &plan).unwrap();
         self.timeline.apply(change);
     }
@@ -95,7 +100,10 @@ impl Bench {
     }
 
     fn files(&self) -> BTreeSet<PathBuf> {
-        let known = self.store.known(self.library).unwrap();
+        let known = self
+            .store
+            .known(self.library, &Scopes::everything())
+            .unwrap();
         known.into_iter().map(|known| known.path).collect()
     }
 }
@@ -191,7 +199,7 @@ fn an_unreadable_folder_is_reported() {
     let locked = bench.pictures().join("locked");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
 
-    let scan = scan(&bench.pictures(), Path::new("")).unwrap();
+    let scan = scan(&bench.pictures(), &Scopes::everything()).unwrap();
 
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(scan.found, []);
@@ -236,6 +244,41 @@ fn without_ids(items: &[Item]) -> Vec<Item> {
 }
 
 proptest! {
+    #[test]
+    fn scanning_only_what_changed_is_as_good_as_scanning_everything(
+        steps in prop::collection::vec(step(), 1..40)
+    ) {
+        let mut bench = Bench::new();
+        let mut touched = Scopes::default();
+        for step in steps {
+            let pictures = bench.pictures();
+            match step {
+                Step::Write(path, content) => {
+                    bench.write(&path, &content);
+                    touched.add(path.into());
+                }
+                Step::Move(from, to) => {
+                    fs::create_dir_all(pictures.join(&to).parent().unwrap()).unwrap();
+                    drop(fs::rename(pictures.join(&from), pictures.join(&to)));
+                    touched.add(from.into());
+                    touched.add(to.into());
+                }
+                Step::Remove(path) => {
+                    drop(fs::remove_file(pictures.join(&path)));
+                    touched.add(path.into());
+                }
+                Step::Scan => bench.scan_only(&std::mem::take(&mut touched)),
+                Step::Inspect(limit) => bench.inspect(limit),
+                Step::Restart => bench.reopen(),
+            }
+        }
+        bench.scan_only(&touched);
+        let everything = Scopes::everything();
+        let found = scan(&bench.pictures(), &everything).unwrap().found;
+        let known = bench.store.known(bench.library, &everything).unwrap();
+        prop_assert_eq!(reconcile(known, found), Plan::default());
+    }
+
     #[test]
     fn the_index_always_ends_up_like_a_fresh_scan(steps in prop::collection::vec(step(), 1..40)) {
         let mut bench = Bench::new();

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::class::Class;
 use crate::reconcile::{Found, Stamp};
+use crate::scope::Scopes;
 
 const STABLE_INODES: [u32; 5] = [
     0x0000_ef53,
@@ -20,20 +21,29 @@ pub struct Scan {
     pub unreadable: Vec<PathBuf>,
 }
 
-pub fn scan(root: &Path, scope: &Path) -> io::Result<Scan> {
+pub fn scan(root: &Path, scopes: &Scopes) -> io::Result<Scan> {
     fs::metadata(root)?;
     let mut walk = Walk {
         root,
         has_stable_inodes: has_stable_inodes(root)?,
         scan: Scan::default(),
     };
-    walk.folder(scope);
+    for scope in scopes.iter() {
+        walk.scope(scope);
+    }
     Ok(walk.scan)
 }
 
 fn has_stable_inodes(root: &Path) -> io::Result<bool> {
     let kind = rustix::fs::statfs(root)?.f_type;
     Ok(u32::try_from(kind).is_ok_and(|kind| STABLE_INODES.contains(&kind)))
+}
+
+fn is_gone(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 struct Walk<'a> {
@@ -43,6 +53,22 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
+    fn scope(&mut self, scope: &Path) {
+        match fs::symlink_metadata(self.root.join(scope)) {
+            Ok(metadata) if metadata.is_dir() => self.folder(scope),
+            Ok(metadata) if metadata.is_file() && Class::of(scope).is_some() => {
+                let stamp = self.stamp(&metadata);
+                self.scan.found.push(Found {
+                    path: scope.to_owned(),
+                    stamp,
+                });
+            }
+            Ok(_) => {}
+            Err(error) if is_gone(&error) => {}
+            Err(_) => self.scan.unreadable.push(scope.to_owned()),
+        }
+    }
+
     fn folder(&mut self, folder: &Path) {
         let entries = fs::read_dir(self.root.join(folder))
             .and_then(Iterator::collect::<io::Result<Vec<DirEntry>>>);
@@ -52,7 +78,7 @@ impl Walk<'_> {
                     self.entry(folder, &entry);
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if is_gone(&error) => {}
             Err(_) => self.scan.unreadable.push(folder.to_owned()),
         }
     }
@@ -70,7 +96,7 @@ impl Walk<'_> {
                     let stamp = self.stamp(&metadata);
                     self.scan.found.push(Found { path, stamp });
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if is_gone(&error) => {}
                 Err(_) => self.scan.unreadable.push(path),
             },
             Ok(_) => {}

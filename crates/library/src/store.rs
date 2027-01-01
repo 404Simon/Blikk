@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::class::Class;
 use crate::migrations::migrate;
 use crate::reconcile::{Known, Plan, Stamp};
+use crate::scope::Scopes;
 
 const LONGEST_LIVE_PHOTO: i64 = 5_000;
 const FAILED: i64 = -1;
@@ -124,18 +125,26 @@ impl Store {
         })
     }
 
-    pub fn known(&self, library: LibraryId) -> Result<Vec<Known>> {
+    pub fn known(&self, library: LibraryId, scopes: &Scopes) -> Result<Vec<Known>> {
         let mut query = self.connection.prepare_cached(
-            "SELECT id, path, bytes, modified, inode FROM files WHERE library = ?1",
+            "SELECT id, path, bytes, modified, inode FROM files
+             WHERE library = ?1 AND (path = ?2 OR path > ?3 AND path < ?4)",
         )?;
-        let known = query.query_map([library.0], |row| {
-            Ok(Known {
-                id: ItemId(row.get(0)?),
-                path: path(row.get(1)?),
-                stamp: stamp(row, 2)?,
-            })
-        })?;
-        Ok(known.collect::<rusqlite::Result<_>>()?)
+        let mut all = Vec::new();
+        for scope in scopes.iter() {
+            let (start, end) = contents(scope);
+            let known = query.query_map(params![library.0, bytes(scope), start, end], |row| {
+                Ok(Known {
+                    id: ItemId(row.get(0)?),
+                    path: path(row.get(1)?),
+                    stamp: stamp(row, 2)?,
+                })
+            })?;
+            for known in known {
+                all.push(known?);
+            }
+        }
+        Ok(all)
     }
 
     pub fn apply(&mut self, library: LibraryId, plan: &Plan) -> Result<Change> {
@@ -224,6 +233,18 @@ impl Store {
             library,
             limit,
         )
+    }
+
+    pub fn unfinished(&self, library: LibraryId) -> Result<u64> {
+        let count: i64 = self
+            .connection
+            .prepare_cached(
+                "SELECT (SELECT count(*) FROM files WHERE library = ?1 AND inspected = 0) * 2
+                 + (SELECT count(*) FROM files WHERE library = ?1 AND inspected = 1
+                    AND thumbnail IS NULL AND leader IS NULL)",
+            )?
+            .query_row([library.0], |row| row.get(0))?;
+        Ok(count.cast_unsigned())
     }
 
     fn jobs(&self, query: &str, library: LibraryId, limit: u32) -> Result<Vec<Job>> {
@@ -521,6 +542,15 @@ fn class(path: &Path) -> i64 {
 
 fn stem(path: &Path) -> Vec<u8> {
     bytes(&path.with_extension("")).to_ascii_lowercase()
+}
+
+fn contents(scope: &Path) -> (Vec<u8>, Vec<u8>) {
+    let scope = bytes(scope);
+    if scope.is_empty() {
+        return (Vec::new(), vec![u8::MAX]);
+    }
+    let after_slash = b'/' + 1;
+    ([scope, b"/"].concat(), [scope, &[after_slash]].concat())
 }
 
 fn bytes(path: &Path) -> &[u8] {
