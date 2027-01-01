@@ -240,6 +240,27 @@ fn a_video_has_a_length_a_size_and_a_poster() {
 }
 
 #[test]
+fn a_video_is_dated_by_when_it_was_filmed() {
+    const SECONDS_FROM_1904_TO_1970: u32 = 2_082_844_800;
+    let folder = Folder::new();
+    let path = folder.video("a.mov", "qtmux");
+    let filmed: u32 = 1_715_918_400;
+    let mut bytes = std::fs::read(&path).unwrap();
+    let header = bytes.windows(4).position(|name| name == b"mvhd").unwrap();
+    bytes[header + 8..header + 12]
+        .copy_from_slice(&(filmed + SECONDS_FROM_1904_TO_1970).to_be_bytes());
+    std::fs::write(&path, bytes).unwrap();
+
+    let here = jiff::Timestamp::from_second(filmed.into())
+        .unwrap()
+        .to_zoned(TimeZone::system());
+    assert_eq!(
+        inspect(&path).unwrap().taken,
+        LocalTime(i64::from(filmed) + i64::from(here.offset().seconds()))
+    );
+}
+
+#[test]
 fn a_broken_file_has_no_size_and_no_thumbnail() {
     let folder = Folder::new();
     for name in ["a.jpg", "a.png", "a.heic", "a.rw2", "a.mp4"] {

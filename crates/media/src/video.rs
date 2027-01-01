@@ -101,7 +101,12 @@ impl Player {
             .pipeline
             .bus()
             .ok_or_else(|| Error::Video("the pipeline has no bus".to_owned()))?;
-        let kinds = [MessageType::AsyncDone, MessageType::Error, MessageType::Eos];
+        let kinds = [
+            MessageType::Tag,
+            MessageType::AsyncDone,
+            MessageType::Error,
+            MessageType::Eos,
+        ];
         loop {
             let message = bus
                 .timed_pop_filtered(TIMEOUT, &kinds)
