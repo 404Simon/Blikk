@@ -118,11 +118,11 @@ fn a_video_plays_on_its_own_and_pauses() {
         bytes: 1000,
     })));
     assert!(bench.shows("0:00 / 0:03"));
-    bench.play(1.5);
+    bench.wait_seconds(1.5);
     assert!(bench.shows("0:01 / 0:03"));
 
     bench.click("play");
-    bench.play(1.5);
+    bench.wait_seconds(1.5);
     assert!(bench.shows("0:01 / 0:03"));
 }
 

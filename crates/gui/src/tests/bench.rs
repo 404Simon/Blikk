@@ -175,11 +175,9 @@ impl Bench {
         path
     }
 
-    pub(super) fn play(&mut self, seconds: f64) {
-        let until = self.rt.clock() + seconds;
-        while self.rt.clock() < until {
-            self.rt.frame(FRAME);
-        }
+    pub(super) fn wait_seconds(&mut self, seconds: f64) {
+        self.rt.frame(seconds / 2.0);
+        self.rt.frame(seconds / 2.0);
     }
 
     pub(super) fn answer_open(&mut self) -> ItemId {
