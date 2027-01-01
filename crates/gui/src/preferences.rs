@@ -1,4 +1,7 @@
-use rune::prefs::Prefs;
+use std::sync::mpsc::{Sender, channel};
+use std::thread;
+
+use rune::prefs::{Prefs, PrefsError};
 
 const THEME: &str = "theme";
 const SIDEBAR: &str = "sidebar";
@@ -26,17 +29,20 @@ impl Theme {
     }
 }
 
+type Change = Box<dyn FnOnce(&mut Prefs) -> Result<(), PrefsError> + Send>;
+
 pub(crate) struct Preferences {
-    store: Prefs,
+    changes: Sender<Change>,
     pub(crate) theme: Theme,
     pub(crate) has_sidebar: bool,
     row_height: usize,
 }
 
 impl Preferences {
-    pub(crate) fn new(store: Prefs) -> Self {
+    pub(crate) fn new(mut store: Prefs) -> Self {
         let theme = store.get::<String>(THEME).unwrap_or_default();
-        Self {
+        let (changes, requested) = channel::<Change>();
+        let preferences = Self {
             theme: Theme::ALL
                 .into_iter()
                 .find(|known| known.label() == theme)
@@ -47,18 +53,29 @@ impl Preferences {
                 .and_then(|index| usize::try_from(index).ok())
                 .filter(|index| *index < ROW_HEIGHTS.len())
                 .unwrap_or(USUAL_ROW_HEIGHT),
-            store,
-        }
+            changes,
+        };
+        thread::spawn(move || {
+            for change in requested {
+                drop(change(&mut store));
+            }
+        });
+        preferences
+    }
+
+    fn save(&self, change: impl FnOnce(&mut Prefs) -> Result<(), PrefsError> + Send + 'static) {
+        drop(self.changes.send(Box::new(change)));
     }
 
     pub(crate) fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
-        drop(self.store.set(THEME, theme.label()));
+        self.save(move |store| store.set(THEME, theme.label()));
     }
 
     pub(crate) fn toggle_sidebar(&mut self) {
         self.has_sidebar = !self.has_sidebar;
-        drop(self.store.set(SIDEBAR, &self.has_sidebar));
+        let has_sidebar = self.has_sidebar;
+        self.save(move |store| store.set(SIDEBAR, &has_sidebar));
     }
 
     pub(crate) fn row_height(&self) -> f32 {
@@ -74,10 +91,8 @@ impl Preferences {
         let changed = step != self.row_height;
         if changed {
             self.row_height = step;
-            drop(
-                self.store
-                    .set(ROW_HEIGHT, &u32::try_from(step).unwrap_or_default()),
-            );
+            let step = u32::try_from(step).unwrap_or_default();
+            self.save(move |store| store.set(ROW_HEIGHT, &step));
         }
         changed
     }
