@@ -2,7 +2,7 @@ use blikk_core::import::Shot;
 use blikk_core::item::Item;
 use rune::{Key, KeyEvent, Mods, Tx};
 
-use crate::grid::Tiled;
+use crate::grid::{CHECK_KEY, DAY_KEY, Tiled};
 use crate::layout::{Layout, RowStep};
 use crate::state::{Route, State};
 
@@ -74,15 +74,23 @@ fn move_focus<T: Tiled>(s: &State, key: &Key, tx: &mut Tx) -> bool {
         _ => return false,
     };
     let shown = T::shown(s);
-    let focused = match tx.focused() {
-        Some(key) => match key.strip_prefix(T::KEY).map(str::parse::<i64>) {
-            Some(Ok(number)) => shown.iter().position(|item| T::number(item.id()) == number),
-            Some(Err(_)) | None => return false,
-        },
-        None => None,
+    let position = |number: &str| {
+        let number = number.parse::<i64>().ok()?;
+        shown.iter().position(|item| T::number(item.id()) == number)
     };
-    let next = match focused {
-        Some(index) => step(&s.layout, index),
+    let next = match tx.focused() {
+        Some(focused) => {
+            let tile = focused
+                .strip_prefix(T::KEY)
+                .or_else(|| focused.strip_prefix(CHECK_KEY));
+            if let Some(tile) = tile {
+                position(tile).map_or_else(|| s.first_in_view(), |index| step(&s.layout, index))
+            } else if let Some(first) = focused.strip_prefix(DAY_KEY) {
+                position(first)
+            } else {
+                return false;
+            }
+        }
         None => s.first_in_view(),
     };
     if let Some(item) = next.and_then(|index| shown.get(index)) {

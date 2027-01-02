@@ -19,6 +19,8 @@ use crate::widgets::pressable;
 
 const CHECK: f32 = 20.0;
 const BADGE: f32 = 22.0;
+pub(crate) const CHECK_KEY: &str = "check-";
+pub(crate) const DAY_KEY: &str = "select-day-";
 
 pub(crate) trait Tiled: Sized + 'static {
     type Id: Copy + Eq + Hash + 'static;
@@ -131,7 +133,7 @@ fn day_header<T: Tiled>(s: &State, p: &Palette, day: &Day, today: Date) -> El {
         check.group_opacity(0.0, 1.0)
     };
     pressable(
-        row().key(format!("select-day-{first}")),
+        row().key(format!("{DAY_KEY}{first}")),
         "checkbox",
         format!("Select {label}"),
     )
@@ -169,7 +171,7 @@ pub(crate) fn mark<T: Tiled>(s: &State, p: &Palette, item: &T) -> El {
     let id = item.id();
     let is_selected = T::selection(s).contains(id);
     let mark = pressable(
-        el().key(format!("check-{}", T::number(id))),
+        el().key(format!("{CHECK_KEY}{}", T::number(id))),
         "checkbox",
         format!("Select {}", moment_label(item.taken())),
     )
