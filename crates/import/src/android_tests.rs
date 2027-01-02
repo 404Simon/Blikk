@@ -19,7 +19,7 @@ use mtp_rs::virtual_device::{
 };
 use tempfile::TempDir;
 
-use crate::android::{Android, Connection};
+use crate::android::{Android, ask_for_storages};
 use crate::excerpt::Excerpt;
 use crate::phone::Connected;
 use crate::process::Address;
@@ -257,7 +257,7 @@ fn a_photo_that_is_edited_while_it_is_copied_is_refused() {
     let original = emulated.storage.path().join("a.mp4");
 
     let copied = phone.read(&files[0], &mut |_| {
-        fs::write(&original, &content).unwrap();
+        fs::write(&original, vec![8; content.len()]).unwrap();
         Ok(())
     });
     assert!(matches!(copied, Err(Error::Changed)), "{copied:?}");
@@ -345,10 +345,10 @@ fn a_phone_that_answers_late_is_silent_until_then() {
     let emulated = Emulated::new("slow", &[("a.jpg", b"sea")]);
     let location = emulated.location;
     let mut phone = Android::new(location);
-    phone.connection = Connection::Opening(Box::pin(async move {
+    phone.reaching = Box::pin(async move {
         Delay::new(Duration::from_millis(2500)).await;
-        MtpDevice::open_by_location(location).await
-    }));
+        ask_for_storages(MtpDevice::open_by_location(location).await?).await
+    });
 
     assert_eq!(phone.reach().unwrap(), Some(Obstacle::Silent));
     assert_eq!(phone.reach().unwrap(), None);

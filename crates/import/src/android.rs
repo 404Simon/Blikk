@@ -98,26 +98,25 @@ fn follow(on_change: &mut OnChange) -> Result<Infallible> {
     Err(Error::Disconnected)
 }
 
-type Opening = Pin<Box<dyn Future<Output = std::result::Result<MtpDevice, MtpError>>>>;
+type Reached = (MtpDevice, Vec<Storage>);
+type Reaching = Pin<Box<dyn Future<Output = std::result::Result<Reached, MtpError>>>>;
 
-pub(crate) enum Connection {
-    Opening(Opening),
-    Open(MtpDevice),
+fn connect(location: u64) -> Reaching {
+    #[cfg(feature = "emulator")]
+    if emulator::android::is_silent() {
+        return Box::pin(future::pending());
+    }
+    Box::pin(async move { ask_for_storages(MtpDevice::open_by_location(location).await?).await })
 }
 
-impl Connection {
-    fn to(location: u64) -> Self {
-        #[cfg(feature = "emulator")]
-        if emulator::android::is_silent() {
-            return Self::Opening(Box::pin(future::pending()));
-        }
-        Self::Opening(Box::pin(MtpDevice::open_by_location(location)))
-    }
+pub(crate) async fn ask_for_storages(device: MtpDevice) -> std::result::Result<Reached, MtpError> {
+    let storages = device.storages().await?;
+    Ok((device, storages))
 }
 
 pub struct Android {
     location: u64,
-    pub(crate) connection: Connection,
+    pub(crate) reaching: Reaching,
     volumes: Vec<Volume>,
     objects: HashMap<PathBuf, Object>,
 }
@@ -146,7 +145,7 @@ impl Android {
         let location = emulator::android::plug_in_again().unwrap_or(location);
         Self {
             location,
-            connection: Connection::to(location),
+            reaching: connect(location),
             volumes: Vec::new(),
             objects: HashMap::new(),
         }
@@ -154,18 +153,15 @@ impl Android {
 
     fn find_volumes(&mut self) -> Result<Option<Obstacle>> {
         self.volumes.clear();
-        if let Connection::Opening(opening) = &mut self.connection {
-            let answer = block_on(select(opening, Delay::new(ANSWER_WITHIN)));
-            let Either::Left((device, _)) = answer else {
-                return Ok(Some(Obstacle::Silent));
-            };
-            self.connection = Connection::Open(device.map_err(explain)?);
-        }
-        if let Connection::Open(device) = &self.connection {
-            for storage in block_on(device.storages()).map_err(explain)? {
-                let name = self.free_name(&storage.info().description);
-                self.volumes.push(Volume { name, storage });
-            }
+        let answer = block_on(select(&mut self.reaching, Delay::new(ANSWER_WITHIN)));
+        let Either::Left((reached, _)) = answer else {
+            return Ok(Some(Obstacle::Silent));
+        };
+        let (device, storages) = reached.map_err(explain)?;
+        self.reaching = Box::pin(ask_for_storages(device));
+        for storage in storages {
+            let name = self.free_name(&storage.info().description);
+            self.volumes.push(Volume { name, storage });
         }
         Ok(self.volumes.is_empty().then_some(Obstacle::Locked))
     }
@@ -257,7 +253,7 @@ impl Source for Android {
     fn reach(&mut self) -> Result<Option<Obstacle>> {
         let found = self.find_volumes();
         if found.is_err() {
-            self.connection = Connection::to(self.location);
+            self.reaching = connect(self.location);
         }
         match found {
             Err(Error::Unresponsive) => Ok(Some(Obstacle::Silent)),
@@ -401,7 +397,7 @@ fn read_part(
         let wanted = u32::try_from(missing).unwrap_or(u32::MAX);
         let start = offset + size(&part);
         let bytes = block_on(storage.read_range(handle, start, wanted))?;
-        if bytes.is_empty() {
+        if bytes.is_empty() || size(&bytes) > missing {
             return Err(MtpError::NotFound);
         }
         part.extend(bytes);
