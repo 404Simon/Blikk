@@ -67,6 +67,7 @@ pub struct Shot {
 pub enum Stage {
     Connecting,
     Locked,
+    Silent,
     Listing { found: u64 },
     Comparing { done: u64, total: u64 },
     Ready,

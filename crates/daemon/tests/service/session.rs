@@ -17,6 +17,7 @@ use blikk_core::import::{
 };
 use blikk_core::item::{LibraryId, LocalTime, Thumbnail};
 use blikk_core::protocol::{Copy, Request, Response};
+use blikk_import::emulator::android::SILENT;
 use blikk_import::emulator::iphone::{Iphone, NAME, Trust};
 use blikk_import::shelf::UNFINISHED;
 
@@ -25,6 +26,7 @@ use crate::bench::{Bench, View, photo, wait_until};
 const PROGRAM: &str = "BLIKK_PROGRAM";
 const PATIENCE: Duration = Duration::from_mins(20);
 const FOLDER: &str = "Phone";
+const MOST_TRIES: usize = 5;
 const SAMPLES: usize = 8;
 const KINDS: usize = 8;
 const MOST_AT_ONCE: u64 = 3_000_000_000;
@@ -33,6 +35,7 @@ const MOST_AT_ONCE: u64 = 3_000_000_000;
 enum Task {
     Connect,
     Unlock,
+    Reconnect,
     Unplug,
 }
 
@@ -97,26 +100,17 @@ impl<'a> Session<'a> {
     }
 
     fn open(&mut self) {
-        let device = self.view.sources[0].device.clone();
-        let library = self.library;
-        self.view.import = None;
-        let mut start = Instant::now();
-        self.view
-            .ask(Request::OpenImport { device, library })
-            .unwrap();
-        let has_stopped =
-            |view: &View| matches!(stage(view), Some(Stage::Ready | Stage::Failed(_)));
-        self.view.wait_until("reaching the phone", |view| {
-            has_stopped(view) || stage(view) == Some(&Stage::Locked)
-        });
-        if stage(&self.view) == Some(&Stage::Locked) {
-            self.owner.please(Task::Unlock);
-            self.view.wait_until("unlocking the phone", |view| {
-                stage(view) != Some(&Stage::Locked)
-            });
-            start = Instant::now();
+        for _ in 0..MOST_TRIES {
+            if self.reach() {
+                break;
+            }
+            self.view
+                .wait_until("seeing the phone again", |view| !view.sources.is_empty());
         }
-        self.view.wait_until("listing the phone", has_stopped);
+        let start = Instant::now();
+        self.view.wait_until("listing the phone", |view| {
+            matches!(stage(view), Some(Stage::Ready | Stage::Failed(_)))
+        });
         assert_eq!(stage(&self.view), Some(&Stage::Ready));
         assert!(!self.view.shots.is_empty(), "the phone has no photos");
         let words = format!(
@@ -125,6 +119,28 @@ impl<'a> Session<'a> {
             start.elapsed().as_secs_f32()
         );
         self.owner.tell(&words);
+    }
+
+    fn reach(&mut self) -> bool {
+        let device = self.view.sources[0].device.clone();
+        let library = self.library;
+        self.view.import = None;
+        self.view
+            .ask(Request::OpenImport { device, library })
+            .unwrap();
+        self.view.wait_until("reaching the phone", |view| {
+            !matches!(stage(view), None | Some(Stage::Connecting))
+        });
+        let task = match stage(&self.view) {
+            Some(Stage::Locked) => Task::Unlock,
+            Some(Stage::Silent) => Task::Reconnect,
+            _ => return true,
+        };
+        self.owner.please(task);
+        self.view.wait_until("the phone to answer", |view| {
+            !matches!(stage(view), Some(Stage::Locked | Stage::Silent))
+        });
+        !matches!(stage(&self.view), Some(Stage::Failed(_)))
     }
 
     fn gallery(&self) -> Gallery {
@@ -350,7 +366,10 @@ impl Owner for Person {
                 "Connect the phone with a cable and unlock it. Android: tap the USB notification and choose “File transfer”"
             }
             Task::Unlock => {
-                "Unlock the phone. iPhone: tap “Trust”. Android: tap the USB notification and choose “File transfer”. If that is done, connect it again"
+                "Unlock the phone. iPhone: tap “Trust”. Android: tap the USB notification and choose “File transfer”"
+            }
+            Task::Reconnect => {
+                "The phone does not answer. Pull the cable out, connect it again and choose “File transfer”"
             }
             Task::Unplug => "Pull the cable out now",
         };
@@ -411,7 +430,9 @@ fn a_session_with_an_emulated_iphone_works() {
             (Task::Connect, Some(phone)) => phone.plug_in(),
             (Task::Unlock, Some(phone)) => phone.answer(Trust::Given),
             (Task::Unplug, Some(phone)) => phone.unplug(),
-            (Task::Unlock | Task::Unplug, None) => panic!("there is no phone"),
+            (Task::Reconnect, _) | (Task::Unlock | Task::Unplug, None) => {
+                panic!("there is no phone")
+            }
         },
         told: Vec::new(),
     };
@@ -425,16 +446,29 @@ fn a_session_with_an_emulated_android_phone_works() {
     let bench = Bench::prepare().with_phone().launch();
     let storage = bench.phone().with_extension("storage");
     fill(&storage.join("DCIM/Camera"));
+    let silent = bench.phone().with_extension(SILENT);
     let mut owner = Emulated {
         obey: |task| match task {
             Task::Connect => symlink(&storage, bench.phone()).unwrap(),
             Task::Unlock => panic!("it is not locked"),
-            Task::Unplug => fs::remove_file(bench.phone()).unwrap(),
+            Task::Reconnect => {
+                fs::remove_file(&silent).unwrap();
+                fs::remove_file(bench.phone()).unwrap();
+                bench.view().wait_until("losing the phone", |view| {
+                    !view.libraries.is_empty() && view.sources.is_empty()
+                });
+                symlink(&storage, bench.phone()).unwrap();
+            }
+            Task::Unplug => {
+                fs::remove_file(bench.phone()).unwrap();
+                fs::write(&silent, "").unwrap();
+            }
         },
         told: Vec::new(),
     };
     Session::start(&bench, Duration::from_secs(20), &mut owner).run();
     assert_has_worked(&owner.told, "Pixel 8");
+    assert!(!silent.exists());
 }
 
 #[test]

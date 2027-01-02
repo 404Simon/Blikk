@@ -299,7 +299,20 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
             match source.device {
                 Device::Iphone { .. } => "If it asks whether to trust this computer, tap “Trust”.",
                 Device::Android { .. } | Device::Drive { .. } => {
-                    "If it is unlocked, tap its USB notification and choose “File transfer”. If that does not help, connect it again."
+                    "If it is unlocked, tap its USB notification and choose “File transfer”."
+                }
+            },
+        ),
+        Stage::Silent => message(
+            p,
+            Icon::Warning,
+            &format!("{name} does not answer"),
+            match source.device {
+                Device::Iphone { .. } => {
+                    "Unplug it, connect it again and unlock it. The import then goes on by itself."
+                }
+                Device::Android { .. } | Device::Drive { .. } => {
+                    "Unplug it, connect it again and choose “File transfer”. The import then goes on by itself."
                 }
             },
         ),

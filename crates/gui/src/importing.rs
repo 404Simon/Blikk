@@ -229,6 +229,7 @@ impl State {
             }
             Stage::Connecting
             | Stage::Locked
+            | Stage::Silent
             | Stage::Listing { .. }
             | Stage::Comparing { .. }
             | Stage::Ready => {}

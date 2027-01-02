@@ -19,7 +19,7 @@ use blikk_core::protocol::{Copy, Event};
 use blikk_import::excerpt::Excerpt;
 use blikk_import::process::{self, Address, Failure, Opening, Remote};
 use blikk_import::shelf::Placing;
-use blikk_import::source::SourceFile;
+use blikk_import::source::{Obstacle, SourceFile};
 use blikk_library::class::Class;
 use blikk_library::imports::{self, Candidate, Copied, Queued};
 use blikk_library::reconcile::Known;
@@ -165,8 +165,13 @@ impl Session {
     fn serve(self: &Arc<Self>, hub: &Hub, wakes: &Receiver<()>) -> Result<(), End> {
         let address = self.address(hub)?;
         let mut importer = self.start(hub, address.clone())?;
-        importer.wait_until_unlocked(&mut |_| {
-            hub.change_import(self, |import| import.stage = Stage::Locked);
+        importer.reach(&mut |obstacle| {
+            hub.change_import(self, |import| {
+                import.stage = match obstacle {
+                    Obstacle::Locked => Stage::Locked,
+                    Obstacle::Silent => Stage::Silent,
+                };
+            });
             unless(!self.is_watched.load(Ordering::Relaxed))
         })?;
         self.list(hub, address, &mut importer)?;

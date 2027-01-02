@@ -18,7 +18,7 @@ use plist::Dictionary;
 
 use crate::excerpt::Excerpt;
 use crate::phone::is_name;
-use crate::source::{Error, Listing, Result, Source, SourceFile, size, whole};
+use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile, size, whole};
 
 use files::{Files, Kind, Opened};
 use lockdown::{Lockdown, Refusal};
@@ -123,7 +123,7 @@ impl Iphone {
 }
 
 impl Source for Iphone {
-    fn is_locked(&mut self) -> Result<bool> {
+    fn reach(&mut self) -> Result<Option<Obstacle>> {
         let connected = match self.connect() {
             Err(Refusal::NotPaired) if !self.has_paired => {
                 self.pair().and_then(|()| self.connect())
@@ -133,9 +133,9 @@ impl Source for Iphone {
         match connected {
             Ok(files) => {
                 self.files = Some(files);
-                Ok(false)
+                Ok(None)
             }
-            Err(Refusal::Locked | Refusal::Undecided) => Ok(true),
+            Err(Refusal::Locked | Refusal::Undecided) => Ok(Some(Obstacle::Locked)),
             Err(Refusal::NotPaired | Refusal::Denied) => Err(Error::Untrusted),
             Err(Refusal::Other(reason)) => Err(Error::Unreadable(reason)),
             Err(Refusal::Failed(error)) => Err(explain(&error)),

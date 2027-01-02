@@ -111,8 +111,14 @@ pub struct Listing {
     pub left_out: LeftOut,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Obstacle {
+    Locked,
+    Silent,
+}
+
 pub trait Source {
-    fn is_locked(&mut self) -> Result<bool>;
+    fn reach(&mut self) -> Result<Option<Obstacle>>;
     fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing>;
     fn read(
         &mut self,

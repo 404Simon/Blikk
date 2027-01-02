@@ -24,7 +24,7 @@ use crate::excerpt::Excerpt;
 use crate::phone::Connected;
 use crate::process::Address;
 use crate::shelf::Placing;
-use crate::source::{Error, Source, SourceFile};
+use crate::source::{Error, Obstacle, Source, SourceFile};
 use crate::tests::{Desk, Library, contents};
 
 const TAKEN: Duration = Duration::from_secs(1_700_000_000);
@@ -85,7 +85,7 @@ impl Emulated {
 
     fn open(&self) -> Android {
         let mut phone = Android::new(self.location);
-        assert!(!phone.is_locked().unwrap());
+        assert_eq!(phone.reach().unwrap(), None);
         phone
     }
 }
@@ -209,7 +209,7 @@ fn everything_an_import_does_leaves_the_phone_as_it_was() {
     );
     let before = files_in(emulated.storage.path());
     let mut phone = emulated.open();
-    assert!(!phone.is_locked().unwrap());
+    assert_eq!(phone.reach().unwrap(), None);
     let files = list(&mut phone);
     assert_eq!(files.len(), 2);
     for file in &files {
@@ -335,23 +335,23 @@ fn a_phone_that_does_not_answer_yet_is_asked_again() {
     let mut phone = emulated.open();
     assert!(force_operation_wedge(emulated.serial));
 
-    assert!(phone.is_locked().unwrap());
-    assert!(!phone.is_locked().unwrap());
+    assert_eq!(phone.reach().unwrap(), Some(Obstacle::Silent));
+    assert_eq!(phone.reach().unwrap(), None);
     assert_eq!(list(&mut phone).len(), 1);
 }
 
 #[test]
-fn a_phone_that_answers_late_looks_locked_until_then() {
+fn a_phone_that_answers_late_is_silent_until_then() {
     let emulated = Emulated::new("slow", &[("a.jpg", b"sea")]);
     let location = emulated.location;
     let mut phone = Android::new(location);
     phone.connection = Connection::Opening(Box::pin(async move {
-        Delay::new(Duration::from_millis(1500)).await;
+        Delay::new(Duration::from_millis(2500)).await;
         MtpDevice::open_by_location(location).await
     }));
 
-    assert!(phone.is_locked().unwrap());
-    assert!(!phone.is_locked().unwrap());
+    assert_eq!(phone.reach().unwrap(), Some(Obstacle::Silent));
+    assert_eq!(phone.reach().unwrap(), None);
     assert_eq!(list(&mut phone).len(), 1);
 }
 
@@ -484,7 +484,7 @@ fn listing_a_large_folder_can_be_stopped_halfway() {
 fn a_missing_phone_is_disconnected() {
     let mut phone = Android::new(1);
     for _ in 0..2 {
-        assert!(matches!(phone.is_locked(), Err(Error::Disconnected)));
+        assert!(matches!(phone.reach(), Err(Error::Disconnected)));
     }
 }
 
@@ -499,7 +499,8 @@ fn a_phone_is_imported_by_a_confined_process() {
         &library,
     );
     let on_progress = &mut |_| ControlFlow::Continue(());
-    desk.remote().wait_until_unlocked(on_progress).unwrap();
+    let on_obstacle = &mut |obstacle| panic!("{obstacle:?}");
+    desk.remote().reach(on_obstacle).unwrap();
     let files = desk.remote().list(on_progress).unwrap().files;
     assert_eq!(
         desk.remote().preview(files[0].clone()).unwrap(),

@@ -152,6 +152,8 @@ fn every_step_of_an_import_is_accessible_and_fits_the_window() {
         check(&bench, "connecting");
         bench.tell(Event::Import(Some(import(Stage::Locked))));
         check(&bench, "locked");
+        bench.tell(Event::Import(Some(import(Stage::Silent))));
+        check(&bench, "silent");
         bench.tell(Event::Import(Some(import(Stage::Listing { found: 1200 }))));
         check(&bench, "listing");
         let comparing = Stage::Comparing {
@@ -270,6 +272,15 @@ fn a_locked_phone_says_what_to_do_on_it() {
         assert!(bench.shows("Unlock My phone"));
         assert!(bench.shows(hint), "{hint}");
     }
+}
+
+#[test]
+fn a_silent_phone_has_to_be_connected_again() {
+    let mut bench = open_at(SIZE, true);
+
+    bench.tell(Event::Import(Some(import(Stage::Silent))));
+
+    assert!(bench.shows("CANON does not answer") && bench.shows("connect it again"));
 }
 
 #[test]

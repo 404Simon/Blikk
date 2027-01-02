@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::convert::Infallible;
 use std::ffi::OsStr;
+#[cfg(feature = "emulator")]
+use std::future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
@@ -26,13 +28,13 @@ use crate::emulator;
 use crate::excerpt::Excerpt;
 use crate::phone::{Connected, OnChange, is_name};
 use crate::process::Address;
-use crate::source::{Error, Listing, Result, Source, SourceFile, size, whole};
+use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile, size, whole};
 
 const APPLE: u16 = 0x05ac;
 const SECOND: i64 = 1_000_000_000;
 const PRIVATE: [&str; 2] = ["Android/data", "Android/obb"];
 const CANCEL_WITHIN: Duration = Duration::from_secs(5);
-const ANSWER_WITHIN: Duration = Duration::from_secs(1);
+const ANSWER_WITHIN: Duration = Duration::from_secs(2);
 const NOTICED_WITHIN: Duration = Duration::from_millis(500);
 
 impl From<MtpDeviceInfo> for Connected {
@@ -105,6 +107,10 @@ pub(crate) enum Connection {
 
 impl Connection {
     fn to(location: u64) -> Self {
+        #[cfg(feature = "emulator")]
+        if emulator::android::is_silent() {
+            return Self::Opening(Box::pin(future::pending()));
+        }
         Self::Opening(Box::pin(MtpDevice::open_by_location(location)))
     }
 }
@@ -146,12 +152,12 @@ impl Android {
         }
     }
 
-    fn find_volumes(&mut self) -> Result<()> {
+    fn find_volumes(&mut self) -> Result<Option<Obstacle>> {
         self.volumes.clear();
         if let Connection::Opening(opening) = &mut self.connection {
             let answer = block_on(select(opening, Delay::new(ANSWER_WITHIN)));
             let Either::Left((device, _)) = answer else {
-                return Ok(());
+                return Ok(Some(Obstacle::Silent));
             };
             self.connection = Connection::Open(device.map_err(explain)?);
         }
@@ -161,7 +167,7 @@ impl Android {
                 self.volumes.push(Volume { name, storage });
             }
         }
-        Ok(())
+        Ok(self.volumes.is_empty().then_some(Obstacle::Locked))
     }
 
     fn children(
@@ -248,14 +254,14 @@ struct Children {
 }
 
 impl Source for Android {
-    fn is_locked(&mut self) -> Result<bool> {
+    fn reach(&mut self) -> Result<Option<Obstacle>> {
         let found = self.find_volumes();
         if found.is_err() {
             self.connection = Connection::to(self.location);
         }
         match found {
-            Err(Error::Unresponsive) => Ok(true),
-            found => found.map(|()| self.volumes.is_empty()),
+            Err(Error::Unresponsive) => Ok(Some(Obstacle::Silent)),
+            found => found,
         }
     }
 

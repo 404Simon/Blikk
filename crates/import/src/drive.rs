@@ -8,7 +8,7 @@ use blikk_library::scan::{modified, scan};
 use blikk_library::scope::Scopes;
 
 use crate::excerpt::Excerpt;
-use crate::source::{Error, Listing, Result, Source, SourceFile};
+use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile};
 
 const CHUNK: usize = 1024 * 1024;
 
@@ -31,8 +31,8 @@ impl Drive {
 }
 
 impl Source for Drive {
-    fn is_locked(&mut self) -> Result<bool> {
-        Ok(false)
+    fn reach(&mut self) -> Result<Option<Obstacle>> {
+        Ok(None)
     }
 
     fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {

@@ -18,7 +18,7 @@ use crate::drive::Drive;
 use crate::excerpt::Excerpt;
 use crate::iphone::Iphone;
 use crate::shelf::{Placing, Shelf};
-use crate::source::{Error, Listing, Result, Source, SourceFile};
+use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile};
 
 pub const COMMAND: &str = "import";
 const DEVICES: &str = "/dev";
@@ -41,7 +41,7 @@ pub struct Opening {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Order {
-    Unlock,
+    Reach,
     List,
     Compare(Vec<SourceFile>),
     Preview(SourceFile),
@@ -57,7 +57,7 @@ pub enum Order {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Report {
     Progress(u64),
-    Unlocked,
+    Reached(Option<Obstacle>),
     Opened,
     Listed(Listing),
     Compared(Vec<Option<Fingerprint>>),
@@ -207,13 +207,7 @@ impl Importer {
 
     fn obey(&mut self, order: Order, reporter: &mut Reporter<impl Write>) -> Result<Report> {
         match order {
-            Order::Unlock => {
-                while self.source.is_locked()? {
-                    reporter.progress(0)?;
-                    thread::sleep(ASK_AGAIN_AFTER);
-                }
-                Ok(Report::Unlocked)
-            }
+            Order::Reach => self.source.reach().map(Report::Reached),
             Order::List => self.list(reporter),
             Order::Compare(files) => self.compare(&files, reporter),
             Order::Preview(file) => self.source.preview(&file).map(Report::Previewed),
@@ -285,8 +279,12 @@ pub struct Remote<R, W> {
 }
 
 impl<R: Read, W: Write> Remote<R, W> {
+    pub(crate) const fn new(reports: R, orders: W) -> Self {
+        Self { reports, orders }
+    }
+
     pub fn open(reports: R, orders: W, opening: &Opening) -> Answer<Self> {
-        let mut remote = Self { reports, orders };
+        let mut remote = Self::new(reports, orders);
         frame::write(&mut remote.orders, opening).map_err(|error| stopped(&error))?;
         let Report::Opened = remote.answer(&mut |_| ControlFlow::Continue(()))? else {
             return Err(unexpected());
@@ -294,11 +292,23 @@ impl<R: Read, W: Write> Remote<R, W> {
         Ok(remote)
     }
 
-    pub fn wait_until_unlocked(&mut self, on_progress: &mut OnProgress) -> Answer<()> {
-        let Report::Unlocked = self.ask(&Order::Unlock, on_progress)? else {
-            return Err(unexpected());
-        };
-        Ok(())
+    pub fn reach(
+        &mut self,
+        on_obstacle: &mut dyn FnMut(Obstacle) -> ControlFlow<()>,
+    ) -> Answer<()> {
+        loop {
+            let on_progress = &mut |_| ControlFlow::Continue(());
+            let Report::Reached(obstacle) = self.ask(&Order::Reach, on_progress)? else {
+                return Err(unexpected());
+            };
+            let Some(obstacle) = obstacle else {
+                return Ok(());
+            };
+            if on_obstacle(obstacle).is_break() {
+                return Err(Failure::Cancelled);
+            }
+            thread::sleep(ASK_AGAIN_AFTER);
+        }
     }
 
     pub fn preview(&mut self, file: SourceFile) -> Answer<Excerpt> {

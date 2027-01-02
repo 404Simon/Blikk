@@ -11,6 +11,7 @@ use mtp_rs::virtual_device::{
 use crate::source::Result;
 
 pub const PHONE: &str = "BLIKK_EMULATED_PHONE";
+pub const SILENT: &str = "silent";
 const POLL: Duration = Duration::from_millis(20);
 const CAPACITY: u64 = 1 << 40;
 
@@ -32,6 +33,10 @@ fn plug_in(storage: &Path) -> MtpDeviceInfo {
         dates_include_offset: true,
         ..VirtualDeviceConfig::default()
     })
+}
+
+pub(crate) fn is_silent() -> bool {
+    storage().is_some_and(|storage| storage.with_extension(SILENT).exists())
 }
 
 pub(crate) fn plug_in_again() -> Option<u64> {

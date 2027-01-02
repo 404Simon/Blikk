@@ -74,7 +74,7 @@ impl Bench {
 
     fn open(&self) -> Iphone {
         let mut phone = self.locked();
-        assert!(!phone.is_locked().unwrap());
+        assert_eq!(phone.reach().unwrap(), None);
         phone
     }
 }
@@ -154,12 +154,12 @@ fn a_new_phone_waits_until_this_computer_is_trusted() {
     let bench = Bench::new(&[("DCIM/100APPLE/a.jpg", b"sea")]);
     bench.phone.lock(true);
     let mut phone = bench.locked();
-    assert!(phone.is_locked().unwrap());
+    assert_eq!(phone.reach().unwrap(), Some(Obstacle::Locked));
     bench.phone.lock(false);
-    assert!(phone.is_locked().unwrap());
+    assert_eq!(phone.reach().unwrap(), Some(Obstacle::Locked));
     bench.phone.answer(Trust::Given);
 
-    assert!(!phone.is_locked().unwrap());
+    assert_eq!(phone.reach().unwrap(), None);
     assert_eq!(list(&mut phone).files.len(), 1);
     bench.phone.answer(Trust::Denied);
     assert_eq!(list(&mut bench.open()).files.len(), 1);
@@ -169,7 +169,7 @@ fn a_new_phone_waits_until_this_computer_is_trusted() {
 fn a_phone_that_is_not_allowed_to_trust_says_so() {
     let bench = Bench::new(&[]);
     bench.phone.answer(Trust::Denied);
-    assert!(matches!(bench.locked().is_locked(), Err(Error::Untrusted)));
+    assert!(matches!(bench.locked().reach(), Err(Error::Untrusted)));
 }
 
 #[test]
@@ -180,9 +180,9 @@ fn a_phone_that_forgot_this_computer_is_asked_again() {
     bench.phone.answer(Trust::Asked);
 
     let mut phone = bench.locked();
-    assert!(phone.is_locked().unwrap());
+    assert_eq!(phone.reach().unwrap(), Some(Obstacle::Locked));
     bench.phone.answer(Trust::Given);
-    assert!(!phone.is_locked().unwrap());
+    assert_eq!(phone.reach().unwrap(), None);
 }
 
 #[test]
@@ -191,9 +191,9 @@ fn a_known_phone_waits_until_its_screen_is_unlocked() {
     drop(bench.open());
     bench.phone.lock(true);
     let mut phone = bench.locked();
-    assert!(phone.is_locked().unwrap());
+    assert_eq!(phone.reach().unwrap(), Some(Obstacle::Locked));
     bench.phone.lock(false);
-    assert!(!phone.is_locked().unwrap());
+    assert_eq!(phone.reach().unwrap(), None);
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn a_pairing_that_cannot_be_read_is_never_replaced() {
     bench.muxer().save(UDID, 1, &damaged).unwrap();
     let before = bench.muxer().record(UDID).unwrap();
 
-    let refused = bench.locked().is_locked();
+    let refused = bench.locked().reach();
     assert!(matches!(refused, Err(Error::Unreadable(_))), "{refused:?}");
     assert_eq!(bench.muxer().record(UDID).unwrap(), before);
 }
@@ -327,7 +327,7 @@ fn a_disconnected_phone_ends_the_import() {
     });
 
     assert!(matches!(read, Err(Error::Disconnected)), "{read:?}");
-    assert!(matches!(phone.is_locked(), Err(Error::Disconnected)));
+    assert!(matches!(phone.reach(), Err(Error::Disconnected)));
 }
 
 #[test]

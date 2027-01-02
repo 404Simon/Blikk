@@ -16,7 +16,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
-use blikk_core::frame;
 use blikk_core::import::LeftOut;
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -24,9 +23,9 @@ use tempfile::TempDir;
 use crate::confine;
 use crate::drive::Drive;
 use crate::excerpt::Excerpt;
-use crate::process::{Address, Failure, Importer, Opening, Order, Remote, Report, run};
+use crate::process::{Address, Failure, Importer, Opening, Remote, run};
 use crate::shelf::{Placing, Shelf, UNFINISHED};
-use crate::source::{Error, Listing, Result, Source, SourceFile};
+use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile};
 
 const TAKEN: Duration = Duration::from_secs(1_700_000_000);
 
@@ -38,10 +37,10 @@ struct Fake {
 }
 
 impl Source for Fake {
-    fn is_locked(&mut self) -> Result<bool> {
-        let is_locked = self.unlocked_after > 0;
+    fn reach(&mut self) -> Result<Option<Obstacle>> {
+        let obstacle = (self.unlocked_after > 0).then_some(Obstacle::Locked);
         self.unlocked_after = self.unlocked_after.saturating_sub(1);
-        Ok(is_locked)
+        Ok(obstacle)
     }
 
     fn preview(&mut self, file: &SourceFile) -> Result<Excerpt> {
@@ -602,7 +601,7 @@ proptest! {
 fn a_locked_phone_is_waited_for() {
     let library = Library::with(&[]);
     let shelf = Shelf::open(library.0.path()).unwrap();
-    let (mut ours, theirs) = UnixStream::pair().unwrap();
+    let (ours, theirs) = UnixStream::pair().unwrap();
     let output = theirs.try_clone().unwrap();
     let process = thread::spawn(move || {
         let phone = Fake {
@@ -612,13 +611,16 @@ fn a_locked_phone_is_waited_for() {
         let source = Box::new(phone);
         Importer { source, shelf }.serve(theirs, output)
     });
+    let mut remote = Remote::new(ours.try_clone().unwrap(), ours);
+    let mut obstacles = Vec::new();
 
-    frame::write(&mut ours, &Order::Unlock).unwrap();
-    let waiting: Option<Report> = frame::read(&mut ours).unwrap();
-    let unlocked: Option<Report> = frame::read(&mut ours).unwrap();
-    assert_eq!(waiting, Some(Report::Progress(0)));
-    assert_eq!(unlocked, Some(Report::Unlocked));
+    let reached = remote.reach(&mut |obstacle| {
+        obstacles.push(obstacle);
+        ControlFlow::Continue(())
+    });
 
-    drop(ours);
+    assert_eq!(reached, Ok(()));
+    assert_eq!(obstacles, [Obstacle::Locked; 2]);
+    drop(remote);
     process.join().unwrap().unwrap();
 }
