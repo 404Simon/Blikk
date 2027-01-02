@@ -308,6 +308,18 @@ fn a_locked_phone_says_what_to_do_on_it() {
 }
 
 #[test]
+fn an_import_is_opened_again_when_the_service_comes_back() {
+    let mut bench = listed();
+    bench.tell(Event::Sources(Vec::new()));
+    let lost = Stage::Failed(Problem::Disconnected);
+    bench.tell(Event::Import(Some(import(lost))));
+
+    bench.tell(Event::Snapshot(Box::new(with_camera())));
+    assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
+    assert_eq!(bench.rt.state.route, Route::Import);
+}
+
+#[test]
 fn a_silent_phone_has_to_be_connected_again() {
     let mut bench = open_at(USUAL);
 

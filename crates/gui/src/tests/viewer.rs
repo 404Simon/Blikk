@@ -246,3 +246,20 @@ fn space_presses_the_button_that_the_keyboard_is_on() {
     bench.press(Key::Text(" ".to_owned()));
     assert!(!bench.has("viewer"));
 }
+
+#[test]
+fn space_pauses_while_the_keyboard_is_on_a_slider() {
+    let mut bench = playing();
+    while bench
+        .rt
+        .elements()
+        .iter()
+        .all(|element| !element.focused || element.key.as_deref() != Some("seek"))
+    {
+        bench.press(Key::Tab);
+    }
+    bench.press(Key::Text(" ".to_owned()));
+
+    let viewer = bench.rt.state.viewer.as_ref().unwrap();
+    assert!(!viewer.clip.as_ref().unwrap().player.is_playing());
+}

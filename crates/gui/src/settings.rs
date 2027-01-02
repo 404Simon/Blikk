@@ -99,6 +99,7 @@ fn languages(s: &State, p: &Palette) -> El {
         move |s, index| {
             if let Some((_, language)) = options.get(index) {
                 s.preferences.set_language(*language);
+                s.toast = None;
             }
         },
     )

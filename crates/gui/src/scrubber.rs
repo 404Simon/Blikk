@@ -64,6 +64,10 @@ pub(crate) fn view(s: &State, p: &Palette, height: f32) -> El {
         ),
     });
     let pointed = Rc::clone(&s.scroll);
+    let current = s
+        .layout
+        .month_at(s.scroll.offset())
+        .map_or_else(String::new, |month| month_label(month.first_day));
     let bubble = row()
         .pin(None, Some(INSET - BUBBLE / 2.0), Some(WIDTH - 20.0), None)
         .h(BUBBLE)
@@ -77,15 +81,11 @@ pub(crate) fn view(s: &State, p: &Palette, height: f32) -> El {
         .inert()
         .a11y_hidden()
         .child(
-            text("September 2000")
+            text(current.as_str())
                 .font(theme::SMALL_STRONG)
                 .color(p.page)
                 .live_text_reflow(&pointed.label),
         );
-    let current = s
-        .layout
-        .month_at(s.scroll.offset())
-        .map_or_else(String::new, |month| month_label(month.first_day));
     el().key("scrubber")
         .role("slider")
         .label(say!("photos.timeline"))
@@ -97,9 +97,10 @@ pub(crate) fn view(s: &State, p: &Palette, height: f32) -> El {
         .pin(None, Some(0.0), Some(0.0), None)
         .size(WIDTH, height)
         .hover_group()
-        .on_step(|s: &mut State, steps, tx| {
+        .on_step(move |s: &mut State, steps, tx| {
             let to = f64::from(steps).mul_add(STEP, s.scroll.offset());
-            s.scroll.jump(to.max(0.0), tx);
+            let to = s.scroll.point_at(s.scroll.share_of(to), track);
+            s.scroll.jump(to, tx);
         })
         .on_set_value(|s: &mut State, offset, tx| s.scroll.jump(offset, tx))
         .on_pointer_move_any(move |at: PointerEvent, _: &mut Tx| {

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
@@ -59,17 +59,29 @@ impl Link {
 
 pub(crate) struct Forward {
     handle: AppHandle<State>,
+    connected: Option<Receiver<()>>,
     lost: Sender<()>,
 }
 
 impl Forward {
-    pub(crate) const fn new(handle: AppHandle<State>, lost: Sender<()>) -> Self {
-        Self { handle, lost }
+    pub(crate) const fn new(
+        handle: AppHandle<State>,
+        connected: Receiver<()>,
+        lost: Sender<()>,
+    ) -> Self {
+        Self {
+            handle,
+            connected: Some(connected),
+            lost,
+        }
     }
 }
 
 impl Listener for Forward {
     fn on_event(&mut self, event: Event) {
+        if let Some(connected) = self.connected.take() {
+            connected.recv().unwrap_or_default();
+        }
         self.handle
             .update(move |state, tx| state.receive(event, tx));
     }
@@ -84,12 +96,14 @@ pub(crate) fn follow(paths: Paths, service: PathBuf, handle: AppHandle<State>) {
         let mut failures = Repeated::default();
         loop {
             let (lost, is_lost) = channel();
-            let listener = Forward::new(handle.clone(), lost);
+            let (connected, is_connected) = channel();
+            let listener = Forward::new(handle.clone(), is_connected, lost);
             match Client::connect_or_start(&paths, &service, listener) {
                 Ok(client) => {
                     tracing::info!("connected to the service");
                     let client = Arc::new(client);
                     handle.update(move |state, _| state.link.connected(client));
+                    connected.send(()).unwrap_or_default();
                     is_lost.recv().unwrap_or_default();
                     tracing::warn!("lost the service");
                     handle.update(|state, _| state.link.lost());

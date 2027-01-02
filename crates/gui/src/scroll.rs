@@ -49,15 +49,20 @@ impl Scroll {
     pub(crate) fn arrange(&self, layout: &Rc<Layout>, end: f64) {
         self.end.set(end.max(0.0));
         self.layout.replace(Rc::clone(layout));
+        self.name_month_at(self.offset());
+    }
+
+    fn name_month_at(&self, offset: f64) {
+        if let Some(month) = self.layout.borrow().month_at(offset) {
+            self.label.set(month_label(month.first_day));
+        }
     }
 
     pub(crate) fn point_at(&self, share: f32, track: f32) -> f64 {
         let share = share.clamp(0.0, 1.0);
         let offset = f64::from(share) * self.end.get();
         self.pointer.set([0.0, share * track]);
-        if let Some(month) = self.layout.borrow().month_at(offset) {
-            self.label.set(month_label(month.first_day));
-        }
+        self.name_month_at(offset);
         offset
     }
 

@@ -121,7 +121,7 @@ fn in_viewer(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Right => {
             s.view_beside(1, tx);
         }
-        Key::Text(letter) if letter == " " && is_on_control => return false,
+        Key::Text(letter) if letter == " " && is_on_control && !is_on_slider => return false,
         Key::Text(letter) => return viewer_letter(s, letter, tx),
         _ => return false,
     }

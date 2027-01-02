@@ -8,6 +8,7 @@ use blikk_core::protocol::{Event, Request, Response, Snapshot};
 use blikk_core::timeline::Change;
 use rune::{Key, Mods, PathAction, PhysicalInput};
 
+use crate::days::month_label;
 use crate::state::Route;
 use crate::{MIN_SIZE, SIZE};
 use bench::{Bench, Screen, USUAL, album, library, photo, photos, snapshot};
@@ -103,8 +104,12 @@ fn every_screen_is_accessible_and_fits_the_window() {
 fn the_language_is_changed_in_the_settings() {
     let mut bench = usual(3, 3);
     bench.click("go-settings");
+    bench
+        .rt
+        .update(|state, tx| state.toast("Something in English", tx));
     bench.click("language-2");
 
+    assert!(!bench.shows("Something in English"));
     assert!(bench.shows("Einstellungen") && bench.shows("Bibliotheken"));
     bench.click("go-photos");
     assert!(bench.shows("3 Elemente") && !bench.shows("items"));
@@ -294,6 +299,23 @@ fn the_scrubber_jumps_through_the_years() {
 
     assert!(bench.has("photo-4000"));
     assert!(!bench.has("photo-1"));
+}
+
+#[test]
+fn the_scrubber_names_the_month_the_keyboard_goes_to() {
+    let mut bench = usual(4000, 2);
+    let first = bench.rt.state.scroll.label.get();
+    assert!(!first.is_empty());
+    bench.rt.update(|_, tx| tx.focus("scrubber", false));
+    bench.settle();
+    for _ in 0..20 {
+        bench.press(Key::Right);
+    }
+
+    let scroll = &bench.rt.state.scroll;
+    let month = bench.rt.state.layout.month_at(scroll.offset()).unwrap();
+    assert_eq!(*scroll.label.get(), month_label(month.first_day));
+    assert_ne!(scroll.label.get(), first);
 }
 
 #[test]

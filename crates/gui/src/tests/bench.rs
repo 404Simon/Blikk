@@ -161,7 +161,7 @@ impl Bench {
         });
         let (sender, heard) = channel();
         let listener = Heard {
-            forward: Forward::new(handle, channel().0),
+            forward: Forward::new(handle, channel().1, channel().0),
             heard: sender,
         };
         let client = Client::over(ours, listener).unwrap();
