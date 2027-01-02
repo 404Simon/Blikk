@@ -6,6 +6,7 @@ use rune::{El, Transition, Tx, col, row, text};
 use crate::icons::Icon;
 use crate::shell::MARGIN;
 use crate::state::State;
+use crate::texts::say;
 use crate::theme::{self, DIALOG_RADIUS, ICON, Palette};
 use crate::widgets::{Look, button, icon_button};
 
@@ -64,7 +65,7 @@ pub(crate) fn source_of(drive: &Drive) -> Source {
 pub(crate) fn prompt(s: &State, p: &Palette) -> Option<El> {
     let drive = s.offered_drive()?;
     let [added, put_off, ignored] = [(); 3].map(|()| drive.volume.clone());
-    let title = format!("“{}” is connected", drive.name);
+    let title = say!("drives.connected", drive = drive.name);
     let heading = row()
         .w_full()
         .gap(10.0)
@@ -78,7 +79,7 @@ pub(crate) fn prompt(s: &State, p: &Palette) -> Option<El> {
                 .grow(1.0),
         )
         .child(
-            icon_button(p.soft, "drive-later", Icon::Close, "Not now").on_press(
+            icon_button(p.soft, "drive-later", Icon::Close, say!("drives.later")).on_press(
                 move |s: &mut State| {
                     s.put_off.insert(put_off.clone());
                 },
@@ -87,30 +88,24 @@ pub(crate) fn prompt(s: &State, p: &Palette) -> Option<El> {
     let source = source_of(drive);
     let can_import = !s.import_targets(&source.device).is_empty();
     let import = can_import.then(|| {
-        button(p, "drive-import", "Import", Look::Primary)
+        button(p, "drive-import", say!("import.action"), Look::Primary)
             .on_press(move |s: &mut State, tx: &mut Tx| s.import_from(source.clone(), tx))
     });
     let (note, add) = if can_import {
-        (
-            "Copy its photos into your library, or add a folder on it that stays there.",
-            Look::Quiet,
-        )
+        (say!("drives.import_note"), Look::Quiet)
     } else {
-        (
-            "Show its photos in Blikk. They stay on the drive.",
-            Look::Primary,
-        )
+        (say!("drives.add_note"), Look::Primary)
     };
     let choices = row()
         .flex_wrap()
         .gap(8.0)
         .children(import)
         .child(
-            button(p, "drive-add", "Add a folder", add)
+            button(p, "drive-add", say!("drives.add"), add)
                 .on_press(move |s: &mut State| s.add_drive(added.clone())),
         )
         .child(
-            button(p, "drive-ignore", "Don’t ask again", Look::Quiet)
+            button(p, "drive-ignore", say!("drives.ignore"), Look::Quiet)
                 .on_press(move |s: &mut State| s.ignore_drive(ignored.clone())),
         );
     Some(

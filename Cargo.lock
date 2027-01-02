@@ -180,6 +180,7 @@ dependencies = [
  "jiff",
  "proptest",
  "rune",
+ "rune-i18n",
  "sha2",
  "tempfile",
 ]
@@ -1441,7 +1442,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "syn 3.0.15",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2020,6 +2021,21 @@ dependencies = [
 name = "rune-hunspell"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=2dbe6988f741a8a01e54ca6025c3693b7d9f1951#2dbe6988f741a8a01e54ca6025c3693b7d9f1951"
+
+[[package]]
+name = "rune-i18n"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=2dbe6988f741a8a01e54ca6025c3693b7d9f1951#2dbe6988f741a8a01e54ca6025c3693b7d9f1951"
+dependencies = [
+ "js-sys",
+ "rune-core",
+ "rune-json",
+ "rune-objc",
+ "rune-time",
+ "rune-win32",
+ "wasm-bindgen",
+ "web-sys",
+]
 
 [[package]]
 name = "rune-image"

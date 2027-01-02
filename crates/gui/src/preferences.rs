@@ -3,8 +3,12 @@ use std::thread;
 
 use blikk_core::item::LibraryId;
 use rune::prefs::{Prefs, PrefsError};
+use rune_i18n::LocaleInfo;
+
+use crate::texts::{self, I18N, say};
 
 const THEME: &str = "theme";
+const LANGUAGE: &str = "language";
 const SIDEBAR: &str = "sidebar";
 const ROW_HEIGHT: &str = "row_height";
 const IMPORT_LIBRARY: &str = "import_library";
@@ -22,11 +26,19 @@ pub(crate) enum Theme {
 impl Theme {
     pub(crate) const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
-    pub(crate) const fn label(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::System => "System",
             Self::Light => "Light",
             Self::Dark => "Dark",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::System => say!("settings.system"),
+            Self::Light => say!("settings.light"),
+            Self::Dark => say!("settings.dark"),
         }
     }
 }
@@ -37,6 +49,7 @@ pub(crate) struct Preferences {
     changes: Sender<Change>,
     pub(crate) theme: Theme,
     pub(crate) has_sidebar: bool,
+    language: Option<&'static str>,
     row_height: usize,
     import_library: Option<LibraryId>,
 }
@@ -48,8 +61,12 @@ impl Preferences {
         let preferences = Self {
             theme: Theme::ALL
                 .into_iter()
-                .find(|known| known.label() == theme)
+                .find(|known| known.name() == theme)
                 .unwrap_or_default(),
+            language: store.get::<String>(LANGUAGE).and_then(|language| {
+                let mut known = I18N.locales().iter().map(LocaleInfo::id);
+                known.find(|id| *id == language)
+            }),
             has_sidebar: store.get(SIDEBAR).unwrap_or(true),
             row_height: store
                 .get::<u32>(ROW_HEIGHT)
@@ -73,7 +90,20 @@ impl Preferences {
 
     pub(crate) fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
-        self.save(move |store| store.set(THEME, theme.label()));
+        self.save(move |store| store.set(THEME, theme.name()));
+    }
+
+    pub(crate) const fn language(&self) -> Option<&'static str> {
+        self.language
+    }
+
+    pub(crate) fn set_language(&mut self, language: Option<&'static str>) {
+        self.language = language;
+        texts::speak(language);
+        self.save(move |store| match language {
+            Some(language) => store.set(LANGUAGE, language),
+            None => store.remove(LANGUAGE),
+        });
     }
 
     pub(crate) fn toggle_sidebar(&mut self) {

@@ -22,6 +22,7 @@ use crate::preferences::Preferences;
 use crate::scroll::Scroll;
 use crate::selection::Selection;
 use crate::shell::{self, MARGIN};
+use crate::texts::say;
 use crate::viewer::{Sound, Viewer};
 use crate::{import_page, photos, welcome};
 
@@ -468,7 +469,7 @@ impl State {
 
     pub(crate) fn choose_library(tx: &mut Tx, directory: Option<PathBuf>) {
         let options = FileDialogOptions {
-            title: "Choose a folder with photos".to_owned(),
+            title: say!("libraries.choose").to_owned(),
             directory,
             ..FileDialogOptions::default()
         };
@@ -480,16 +481,17 @@ impl State {
     }
 
     pub(crate) fn add_library(&self, folder: &Path) {
-        let name = folder
-            .file_name()
-            .map_or_else(|| "Photos".to_owned(), |name| name.to_string_lossy().into());
+        let name = folder.file_name().map_or_else(
+            || say!("photos.title").to_owned(),
+            |name| name.to_string_lossy().into(),
+        );
         let request = Request::AddLibrary {
             name,
             folder: folder.to_owned(),
         };
         self.ask(request, |state, _, tx| {
             if state.route == Route::Settings {
-                state.toast("The folder was added", tx);
+                state.toast(say!("libraries.added"), tx);
             }
         });
     }

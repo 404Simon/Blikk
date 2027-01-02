@@ -9,25 +9,26 @@ use rune::{Key, Mods, PhysicalInput};
 
 use crate::state::Route;
 use crate::{MIN_SIZE, SIZE};
-use bench::{Bench, album, library, photo, photos, snapshot};
+use bench::{Bench, Screen, USUAL, album, library, photo, photos, snapshot};
 
 const SIZES: [(f32, f32); 3] = [MIN_SIZE, SIZE, (2560.0, 1440.0)];
 
 fn usual(count: i64, per_day: i64) -> Bench {
-    Bench::new(SIZE, true, snapshot(photos(count, per_day)))
+    Bench::new(USUAL, snapshot(photos(count, per_day)))
 }
 
-fn all_problems(
-    mut visit: impl FnMut((f32, f32), bool, &mut dyn FnMut(&Bench, &str)),
-) -> Vec<String> {
+fn all_problems(mut visit: impl FnMut(Screen, &mut dyn FnMut(&Bench, &str))) -> Vec<String> {
     let mut problems = Vec::new();
     for size in SIZES {
-        for dark in [false, true] {
-            visit(size, dark, &mut |bench, what| {
+        for (dark, language) in [(false, "en"), (true, "en"), (true, "de")] {
+            let screen = Screen {
+                size,
+                dark,
+                language,
+            };
+            visit(screen, &mut |bench, what| {
                 let found = bench.problems(size.0).into_iter();
-                problems.extend(
-                    found.map(|problem| format!("{what} at {size:?}, dark {dark}: {problem}")),
-                );
+                problems.extend(found.map(|problem| format!("{what} on {screen:?}: {problem}")));
             });
         }
     }
@@ -60,8 +61,8 @@ fn with_drive(presence: Presence) -> Snapshot {
 
 #[test]
 fn every_screen_is_accessible_and_fits_the_window() {
-    let problems = all_problems(|size, dark, check| {
-        let mut bench = Bench::new(size, dark, with_drive(Presence::Offline));
+    let problems = all_problems(|screen, check| {
+        let mut bench = Bench::new(screen, with_drive(Presence::Offline));
         check(&bench, "photos");
         bench.click("check-1");
         check(&bench, "selection");
@@ -92,9 +93,23 @@ fn every_screen_is_accessible_and_fits_the_window() {
             new_drives: vec![drive("SANDISK")],
             ..Snapshot::default()
         };
-        check(&Bench::new(size, dark, empty), "welcome");
+        check(&Bench::new(screen, empty), "welcome");
     });
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn the_language_is_changed_in_the_settings() {
+    let mut bench = usual(3, 3);
+    bench.click("go-settings");
+    bench.click("language-2");
+
+    assert!(bench.shows("Einstellungen") && bench.shows("Bibliotheken"));
+    bench.click("go-photos");
+    assert!(bench.shows("3 Elemente") && !bench.shows("items"));
+    bench.click("go-settings");
+    bench.click("language-1");
+    assert!(bench.shows("Settings"));
 }
 
 #[test]
@@ -167,7 +182,7 @@ fn a_day_is_selected_at_once() {
 
 #[test]
 fn an_unplugged_drive_hides_its_photos_and_asks_for_it() {
-    let mut bench = Bench::new(SIZE, true, with_drive(Presence::Online));
+    let mut bench = Bench::new(USUAL, with_drive(Presence::Online));
     assert!(bench.has("photo-8"));
     bench.click("photo-8");
 
@@ -188,7 +203,7 @@ fn an_unplugged_drive_hides_its_photos_and_asks_for_it() {
 fn an_album_on_an_unplugged_drive_is_not_called_empty() {
     let mut offline = with_drive(Presence::Offline);
     offline.albums = vec![album(1, &[8])];
-    let mut bench = Bench::new(SIZE, true, offline);
+    let mut bench = Bench::new(USUAL, offline);
     bench.click("go-albums");
     bench.click("album-1");
 
@@ -286,8 +301,7 @@ fn an_unplugged_drive_leaves_the_others_where_they_are() {
     let mut items = photos(2000, 7);
     items.extend((3000..4000).map(|id| photo(id, 2, (id - 3000) / 5)));
     let mut bench = Bench::new(
-        SIZE,
-        true,
+        USUAL,
         Snapshot {
             libraries: vec![library(1, Presence::Online), library(2, Presence::Online)],
             ..snapshot(items)
@@ -336,7 +350,7 @@ fn a_library_is_highlighted_with_its_progress() {
         done: 120,
         total: 480,
     });
-    let bench = Bench::new(SIZE, true, importing);
+    let bench = Bench::new(USUAL, importing);
     let entry = bench.element("go-library-1").unwrap().rect;
     let mut elements = bench.rt.elements().into_iter();
     let progress = elements
@@ -394,7 +408,7 @@ fn an_import_shows_how_far_it_is() {
         done: 120,
         total: 480,
     });
-    let bench = Bench::new(SIZE, true, importing);
+    let bench = Bench::new(USUAL, importing);
 
     assert!(bench.shows("120 of 480"));
     assert!(bench.has("photo-1"));

@@ -14,6 +14,7 @@ use crate::scrubber;
 use crate::selection::Selection;
 use crate::shell::{MARGIN, Scene, photos_width};
 use crate::state::State;
+use crate::texts::say;
 use crate::theme::{self, Palette, TILE_RADIUS};
 use crate::widgets::pressable;
 
@@ -135,7 +136,7 @@ fn day_header<T: Tiled>(s: &State, p: &Palette, day: &Day, today: Date) -> El {
     pressable(
         row().key(format!("{DAY_KEY}{first}")),
         "checkbox",
-        format!("Select {label}"),
+        say!("date.select", date = label),
     )
     .checked(is_selected)
     .absolute(day.left, 6.0)
@@ -173,7 +174,7 @@ pub(crate) fn mark<T: Tiled>(s: &State, p: &Palette, item: &T) -> El {
     let mark = pressable(
         el().key(format!("{CHECK_KEY}{}", T::number(id))),
         "checkbox",
-        format!("Select {}", moment_label(item.taken())),
+        say!("date.select", date = moment_label(item.taken())),
     )
     .checked(is_selected)
     .tab_index(-1)

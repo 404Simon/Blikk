@@ -5,12 +5,12 @@ use crate::days::moment_label;
 use crate::grid::{self, Tiled};
 use crate::icons::Icon;
 use crate::layout::Tile;
-use crate::numbers::counted;
 use crate::pictures::Picture;
 use crate::preferences::ROW_HEIGHTS;
 use crate::selection::Selection;
 use crate::shell::{MARGIN, Scene, photos_width};
 use crate::state::{Route, State};
+use crate::texts::{number, say, say_count};
 use crate::theme::{self, CONTROL, Palette, RADIUS, SMALL_ICON, TILE_RADIUS};
 use crate::widgets::{Look, button, enabled, icon_button, pressable};
 use crate::{albums, dialogs};
@@ -86,9 +86,11 @@ impl Tiled for Item {
             pictures.thumbnail(self, height * s.scale)
         });
         let (what, badge) = match self.kind {
-            Kind::Photo => ("Photo", None),
-            Kind::Live => ("Live photo", Some(grid::badge(Icon::Live, None))),
-            Kind::Video { milliseconds } => ("Video", Some(grid::video_badge(milliseconds))),
+            Kind::Photo => (say!("kind.photo"), None),
+            Kind::Live => (say!("kind.live"), Some(grid::badge(Icon::Live, None))),
+            Kind::Video { milliseconds } => {
+                (say!("kind.video"), Some(grid::video_badge(milliseconds)))
+            }
         };
         pressable(
             el().key(Self::key(id)),
@@ -112,14 +114,14 @@ pub(crate) fn sizes(s: &State, p: &Palette) -> [El; 2] {
         (
             Icon::ZoomOut,
             "smaller",
-            "Smaller photos",
+            say!("photos.smaller"),
             step > 0,
             step.saturating_sub(1),
         ),
         (
             Icon::ZoomIn,
             "larger",
-            "Larger photos",
+            say!("photos.larger"),
             step + 1 < ROW_HEIGHTS.len(),
             step + 1,
         ),
@@ -136,7 +138,7 @@ fn heading(s: &State, p: &Palette, width: f32) -> El {
         Route::Album(album) => s.album(album).map(|album| album.name.as_str()),
         Route::Photos | Route::Albums | Route::Connect | Route::Import | Route::Settings => None,
     }
-    .unwrap_or("Photos");
+    .unwrap_or_else(|| say!("photos.title"));
     let album = match s.route {
         Route::Album(album) => Some(albums::actions(p, album)),
         Route::Photos
@@ -147,7 +149,6 @@ fn heading(s: &State, p: &Palette, width: f32) -> El {
         | Route::Settings => None,
     };
     let notices = s.hidden_by_drives().into_iter().map(|(library, hidden)| {
-        let photos = counted(&hidden);
         row()
             .role("status")
             .w_full()
@@ -160,7 +161,7 @@ fn heading(s: &State, p: &Palette, width: f32) -> El {
             .fill(p.raised)
             .child(Icon::Drive.draw(theme::ICON).color(p.accent_text))
             .child(
-                text(format!("Plug in “{}” to see {photos} more", library.name))
+                text(say_count!("drives.plug_in", hidden, library = library.name))
                     .font(theme::BODY_STRONG)
                     .color(p.ink)
                     .truncate()
@@ -190,7 +191,7 @@ fn heading(s: &State, p: &Palette, width: f32) -> El {
                                 .truncate(),
                         )
                         .child(
-                            text(counted(&s.shown.len()))
+                            text(say_count!("items", s.shown.len()))
                                 .font(theme::tabular(theme::BODY))
                                 .color(p.soft),
                         ),
@@ -205,19 +206,13 @@ fn empty(s: &State, p: &Palette, width: f32, height: f32) -> El {
     let is_hidden = !s.hidden_by_drives().is_empty();
     let is_importing = s.libraries.iter().any(|library| library.progress.is_some());
     let (title, note) = if is_hidden {
-        (
-            "These photos are on a drive",
-            "They show up here when it is plugged in.",
-        )
+        (say!("photos.on_drive"), say!("photos.on_drive_note"))
     } else if matches!(s.route, Route::Album(_)) {
-        (
-            "This album is empty",
-            "Select photos and choose “Add to album”.",
-        )
+        (say!("albums.empty"), say!("albums.empty_note"))
     } else if is_importing {
-        ("Looking for photos", "They show up here as they are found.")
+        (say!("photos.looking"), say!("photos.looking_note"))
     } else {
-        ("No photos here", "New photos show up here by themselves.")
+        (say!("photos.none"), say!("photos.none_note"))
     };
     col()
         .absolute(0.0, 0.0)
@@ -233,11 +228,15 @@ fn empty(s: &State, p: &Palette, width: f32, height: f32) -> El {
 fn selection_bar(s: &State, p: &Palette) -> El {
     let remove = match s.route {
         Route::Album(album) => Some(
-            button(p, "remove-from-album", "Remove from album", Look::Quiet).on_press(
-                move |s: &mut State| {
-                    albums::remove_items(s, album, s.selection.in_order(&s.shown));
-                },
-            ),
+            button(
+                p,
+                "remove-from-album",
+                say!("albums.remove_from"),
+                Look::Quiet,
+            )
+            .on_press(move |s: &mut State| {
+                albums::remove_items(s, album, s.selection.in_order(&s.shown));
+            }),
         ),
         Route::Photos
         | Route::Library(_)
@@ -254,7 +253,7 @@ fn selection_bar(s: &State, p: &Palette) -> El {
         .child(
             row()
                 .role("toolbar")
-                .label("Selected photos")
+                .label(say!("selection.title"))
                 .h(CONTROL + 12.0)
                 .px(6.0)
                 .gap(8.0)
@@ -264,12 +263,17 @@ fn selection_bar(s: &State, p: &Palette) -> El {
                 .border(1.0, p.line)
                 .shadow(8.0, 32.0, Color::BLACK.alpha(0.25))
                 .child(
-                    icon_button(p.ink, "clear-selection", Icon::Close, "Clear selection")
-                        .help_keys(["Esc"])
-                        .on_press(|s: &mut State| s.selection.clear()),
+                    icon_button(
+                        p.ink,
+                        "clear-selection",
+                        Icon::Close,
+                        say!("selection.clear"),
+                    )
+                    .help_keys(["Esc"])
+                    .on_press(|s: &mut State| s.selection.clear()),
                 )
                 .child(
-                    text(format!("{} selected", s.selection.len()))
+                    text(say!("selection.count", count = number(s.selection.len())))
                         .role("status")
                         .font(theme::tabular(theme::BODY_STRONG))
                         .color(p.ink)
@@ -277,7 +281,7 @@ fn selection_bar(s: &State, p: &Palette) -> El {
                 )
                 .children(remove)
                 .child(
-                    pressable(row().key("add-to-album"), "button", "Add to album")
+                    pressable(row().key("add-to-album"), "button", say!("albums.add"))
                         .h(CONTROL)
                         .px(14.0)
                         .gap(8.0)
@@ -288,7 +292,7 @@ fn selection_bar(s: &State, p: &Palette) -> El {
                         .press_scale(0.97)
                         .child(Icon::AlbumAdd.draw(SMALL_ICON).color(p.on_accent))
                         .child(
-                            text("Add to album")
+                            text(say!("albums.add"))
                                 .font(theme::BODY_STRONG)
                                 .color(p.on_accent),
                         )

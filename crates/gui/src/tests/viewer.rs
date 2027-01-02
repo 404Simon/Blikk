@@ -5,7 +5,7 @@ use blikk_core::item::{AlbumId, ItemId, Kind, Presence};
 use blikk_core::protocol::{Event, Opened, Request, Response};
 use rune::{Key, WheelEvent};
 
-use super::bench::{Bench, photos, snapshot};
+use super::bench::{Bench, USUAL, photos, snapshot};
 use super::{usual, with_drive};
 use crate::camera::Camera;
 use crate::{MIN_SIZE, SIZE};
@@ -31,7 +31,7 @@ fn viewing(photo: &str) -> Bench {
 fn playing() -> Bench {
     let mut items = photos(1, 1);
     items[0].kind = Kind::Video { milliseconds: 3000 };
-    let mut bench = Bench::new(SIZE, true, snapshot(items));
+    let mut bench = Bench::new(USUAL, snapshot(items));
     let file = bench.video();
     bench.click("photo-1");
     bench.request();
@@ -222,7 +222,7 @@ fn a_new_album_does_not_close_the_viewer() {
 
 #[test]
 fn a_photo_opens_again_after_its_drive_came_back() {
-    let mut bench = Bench::new(SIZE, true, with_drive(Presence::Online));
+    let mut bench = Bench::new(USUAL, with_drive(Presence::Online));
     bench.click("photo-8");
     bench.tell(Event::Libraries(with_drive(Presence::Offline).libraries));
     assert!(!bench.has("viewer"));

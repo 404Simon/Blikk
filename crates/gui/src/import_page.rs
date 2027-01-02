@@ -14,13 +14,13 @@ use crate::icons::Icon;
 use crate::import_dialog;
 use crate::importing::{icon_of, with_failed};
 use crate::layout::Tile;
-use crate::numbers::{counted, grouped, share};
+use crate::numbers::{bytes_label, share};
 use crate::photos::sizes;
 use crate::selection::Selection;
 use crate::shell::{MARGIN, Scene, photos_width};
 use crate::state::{Route, State, sentence};
+use crate::texts::{number, say, say_count};
 use crate::theme::{self, CONTROL, Palette, RADIUS, TILE_RADIUS};
-use crate::viewer::bytes_label;
 use crate::widgets::{Look, button, icon_button, pressable, progress};
 
 const TITLE: f32 = 60.0;
@@ -72,15 +72,15 @@ impl Tiled for Shot {
         let can_be_copied = self.state.can_be_copied();
         let (note, badge) = match &self.state {
             ShotState::New => (None, None),
-            ShotState::Known => (Some("already imported"), Some(Icon::Check)),
-            ShotState::Waiting => (Some("waiting"), Some(Icon::Clock)),
-            ShotState::Copied => (Some("copied"), Some(Icon::Check)),
+            ShotState::Known => (Some(say!("import.state_known")), Some(Icon::Check)),
+            ShotState::Waiting => (Some(say!("import.state_waiting")), Some(Icon::Clock)),
+            ShotState::Copied => (Some(say!("import.state_copied")), Some(Icon::Check)),
             ShotState::Failed(reason) => (Some(reason.as_str()), Some(Icon::Warning)),
         };
         let what = match self.kind {
-            ShotKind::Photo => "Photo",
-            ShotKind::Live => "Photo with clip",
-            ShotKind::Video => "Video",
+            ShotKind::Photo => say!("kind.photo"),
+            ShotKind::Live => say!("kind.with_clip"),
+            ShotKind::Video => say!("kind.video"),
         };
         let label = [Some(what), Some(&moment_label(self.taken)), note]
             .into_iter()
@@ -236,43 +236,43 @@ fn nothing_left(s: &State, p: &Palette, source: &Source) -> El {
         message(
             p,
             Icon::Warning,
-            "Nothing to import",
-            &format!("Blikk could not read any photos or videos on {name}."),
+            say!("import.nothing"),
+            &say!("import.nothing_read", device = name),
         )
     } else if s.importing.shots.is_empty() {
         message(
             p,
             Icon::Import,
-            "Nothing to import",
-            &format!("There are no photos or videos on {name}."),
+            say!("import.nothing"),
+            &say!("import.nothing_note", device = name),
         )
     } else if is_waiting {
         message(
             p,
             Icon::Import,
-            "Nothing left to choose",
-            &format!("Keep {name} connected until everything is copied."),
+            say!("import.nothing_left"),
+            &say!("import.nothing_left_note", device = name),
         )
     } else if may_miss_photos {
         message(
             p,
             Icon::Warning,
-            "Not everything is imported",
-            &format!("Some photos or videos on {name} could not be read."),
+            say!("import.incomplete"),
+            &say!("import.incomplete_note", device = name),
         )
     } else if import.is_some_and(|import| !import.left_out.kinds.is_empty()) {
         message(
             p,
             Icon::Check,
-            "Nothing new to import",
-            &format!("Every photo and video on {name} that Blikk can open is already imported."),
+            say!("import.nothing_new"),
+            &say!("import.nothing_new_shown", device = name),
         )
     } else {
         message(
             p,
             Icon::Check,
-            "Nothing new to import",
-            &format!("Every photo and video on {name} is already imported."),
+            say!("import.nothing_new"),
+            &say!("import.nothing_new_note", device = name),
         )
     }
 }
@@ -289,60 +289,69 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
         Stage::Connecting | Stage::Ready | Stage::Closed => message(
             p,
             icon_of(source),
-            &format!("Connecting to {name}"),
-            "This takes a moment.",
+            &say!("import.connecting", device = name),
+            say!("import.moment"),
         ),
         Stage::Locked => message(
             p,
             icon_of(source),
-            &format!("Unlock {name}"),
+            &say!("import.unlock", device = name),
             match source.device {
-                Device::Iphone { .. } => "If it asks whether to trust this computer, tap “Trust”.",
+                Device::Iphone { .. } => say!("import.unlock_iphone"),
                 Device::Android { .. } | Device::Drive { .. } => {
-                    "If it is unlocked, tap its USB notification and choose “File transfer”."
+                    say!("import.unlock_android")
                 }
             },
         ),
         Stage::Silent => message(
             p,
             Icon::Warning,
-            &format!("{name} does not answer"),
+            &say!("import.silent", device = name),
             match source.device {
                 Device::Iphone { .. } => {
-                    "Unplug it, connect it again and unlock it. The import then goes on by itself."
+                    say!("import.silent_iphone")
                 }
                 Device::Android { .. } | Device::Drive { .. } => {
-                    "Unplug it, connect it again and choose “File transfer”. The import then goes on by itself."
+                    say!("import.silent_android")
                 }
             },
         ),
         Stage::Listing { found } => message(
             p,
             icon_of(source),
-            &format!("Looking for photos on {name}"),
+            &say!("import.listing", device = name),
             &if *found > 0 {
-                format!("{} found so far", grouped(found))
+                say!("import.found", count = number(*found))
             } else {
-                "This takes a moment.".to_owned()
+                say!("import.moment").to_owned()
             },
         ),
         Stage::Comparing { done, total } => message(
             p,
             icon_of(source),
-            "Looking for what you already have",
-            &format!("{} of {} compared", grouped(done), grouped(total)),
+            say!("import.comparing"),
+            &say!(
+                "import.compared",
+                done = number(*done),
+                total = number(*total)
+            ),
         ),
         Stage::Failed(reason) => {
             let again = source.clone();
             let mut sources = s.importing.sources.iter();
             let action = if sources.any(|other| other.device == source.device) {
-                button(p, "try-again", "Try again", Look::Primary)
+                button(p, "try-again", say!("import.try_again"), Look::Primary)
                     .on_press(move |s: &mut State, tx: &mut Tx| s.import_from(again.clone(), tx))
             } else {
-                button(p, "connect-again", "Connect it again", Look::Primary)
-                    .on_press(|s: &mut State, tx: &mut Tx| s.go_to(Route::Connect, tx))
+                button(
+                    p,
+                    "connect-again",
+                    say!("import.connect_again"),
+                    Look::Primary,
+                )
+                .on_press(|s: &mut State, tx: &mut Tx| s.go_to(Route::Connect, tx))
             };
-            message(p, Icon::Warning, "The import stopped", &sentence(reason))
+            message(p, Icon::Warning, say!("import.stopped"), &sentence(reason))
                 .child(action.mt(12.0))
         }
     }
@@ -363,19 +372,16 @@ fn heading(s: &State, p: &Palette, source: &Source) -> El {
                 .items_baseline()
                 .gap(12.0)
                 .child(
-                    text(format!("Import from {}", source.name))
+                    text(say!("import.title", device = source.name))
                         .role("heading")
                         .font(theme::TITLE)
                         .color(p.ink)
                         .truncate(),
                 )
                 .children(is_ready(s).then(|| {
-                    text(format!(
-                        "{} not imported yet",
-                        grouped(&(missing + waiting))
-                    ))
-                    .font(theme::tabular(theme::BODY))
-                    .color(p.soft)
+                    text(say!("import.missing", count = number(missing + waiting)))
+                        .font(theme::tabular(theme::BODY))
+                        .color(p.soft)
                 })),
         )
         .children(sizes(s, p));
@@ -393,7 +399,7 @@ fn tools(s: &State, p: &Palette, source: &Source, missing: usize) -> El {
         .count(|state| matches!(state, ShotState::Known | ShotState::Copied));
     let has_known = s.importing.has_known;
     let all = (missing > 0).then(|| {
-        let label = format!("Import all {}", grouped(&missing));
+        let label = say!("import.all", count = number(missing));
         button(p, "import-all", &label, Look::Primary).on_press(|s: &mut State, tx: &mut Tx| {
             s.select_missing_shots();
             import_dialog::open(s, tx);
@@ -401,9 +407,9 @@ fn tools(s: &State, p: &Palette, source: &Source, missing: usize) -> El {
     });
     let toggle = (known > 0).then(|| {
         let label = if has_known {
-            "Hide already imported".to_owned()
+            say!("import.hide_known").to_owned()
         } else {
-            format!("Show {} already imported", grouped(&known))
+            say_count!("import.show_known", known)
         };
         button(p, "toggle-known", &label, Look::Quiet)
             .on_press(move |s: &mut State, tx: &mut Tx| s.show_known_shots(!has_known, tx))
@@ -411,7 +417,7 @@ fn tools(s: &State, p: &Palette, source: &Source, missing: usize) -> El {
     let target = s.importing.import.as_ref().and_then(|import| {
         let library = s.library(import.library)?;
         let has_choice = s.import_targets(&source.device).len() > 1 && import.copying.is_none();
-        let label = format!("Into “{}”", library.name);
+        let label = say!("import.into", library = library.name);
         Some(if has_choice {
             button(p, "choose-library", &label, Look::Quiet)
                 .on_press(|s: &mut State| s.dialog = Some(Dialog::ChooseLibrary))
@@ -438,28 +444,29 @@ fn left_out_lines(left_out: &LeftOut) -> Vec<String> {
     let mut parts: Vec<_> = named
         .iter()
         .map(|(kind, count)| {
-            let kind = if kind.is_empty() { "unnamed" } else { kind };
-            format!("{} {kind}", grouped(count))
+            if kind.is_empty() {
+                say!("import.not_shown_unnamed", count = number(**count))
+            } else {
+                format!("{} {kind}", number(**count))
+            }
         })
         .collect();
     let rest: u64 = rest.iter().map(|(_, count)| **count).sum();
     if rest > 0 {
-        parts.push(format!("{} more", grouped(&rest)));
+        parts.push(say!("import.not_shown_more", count = number(rest)));
     }
-    let others = (!parts.is_empty()).then(|| format!("Files not shown: {}", parts.join(", ")));
+    let others = (!parts.is_empty()).then(|| say!("import.not_shown", kinds = parts.join(", ")));
     let unreadable = left_out.unreadable.first().map(|first| {
         let more = left_out.unreadable.len() - 1;
-        let more = if more > 0 {
-            format!(" and {} more", grouped(&more))
+        let folder = first.display();
+        if more > 0 {
+            say!("import.unread_more", folder = folder, count = number(more))
         } else {
-            String::new()
-        };
-        format!("Could not read {}{more}", first.display())
+            say!("import.unread", folder = folder)
+        }
     });
-    let icloud = (left_out.only_in_icloud > 0).then(|| {
-        let count = grouped(&left_out.only_in_icloud);
-        format!("{count} only in iCloud, open them on the phone to download them")
-    });
+    let icloud = (left_out.only_in_icloud > 0)
+        .then(|| say!("import.icloud", count = number(left_out.only_in_icloud)));
     icloud.into_iter().chain(unreadable).chain(others).collect()
 }
 
@@ -472,32 +479,41 @@ fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
     let (lines, bar, actions) = match notice {
         Notice::Copying(import) => {
             let copying = import.copying.unwrap_or_default();
-            let words = format!(
-                "Copying {} of {}, {} of {}",
-                grouped(&copying.done),
-                grouped(&copying.total),
-                bytes_label(copying.done_bytes),
-                bytes_label(copying.total_bytes),
+            let words = say!(
+                "import.copying_progress",
+                done = number(copying.done),
+                total = number(copying.total),
+                copied = bytes_label(copying.done_bytes),
+                size = bytes_label(copying.total_bytes),
             );
-            let bar = progress(p, "Copying", share(copying.done_bytes, copying.total_bytes));
-            let stop = button(p, "stop-copying", "Stop", Look::Quiet)
+            let bar = progress(
+                p,
+                say!("import.copying"),
+                share(copying.done_bytes, copying.total_bytes),
+            );
+            let stop = button(p, "stop-copying", say!("import.stop"), Look::Quiet)
                 .on_press(|s: &mut State| s.ask(Request::StopCopying, |_, _, _| {}));
             (vec![words], Some(bar), vec![stop])
         }
         Notice::LeftOver(left) => {
-            let words = format!("The last import stopped with {} left", counted(left));
-            let forget = button(p, "forget-left-over", "Discard", Look::Quiet)
+            let words = say_count!("import.left_over", *left);
+            let forget = button(p, "forget-left-over", say!("import.discard"), Look::Quiet)
                 .on_press(|s: &mut State| s.ask(Request::StopCopying, |_, _, _| {}));
-            let resume = button(p, "continue-copying", "Continue", Look::Primary)
-                .on_press(|s: &mut State| s.ask(Request::ContinueCopying, |_, _, _| {}));
+            let resume = button(
+                p,
+                "continue-copying",
+                say!("import.continue"),
+                Look::Primary,
+            )
+            .on_press(|s: &mut State| s.ask(Request::ContinueCopying, |_, _, _| {}));
             (vec![words], None, vec![forget, resume])
         }
         Notice::Done(import) => {
             let library = import.library;
             let name = s.library(library).map_or("", |library| &library.name);
-            let copied = format!("{} copied to “{name}”", counted(&import.copied));
+            let copied = say_count!("import.copied_to", import.copied, library = name);
             let words = with_failed(copied, import);
-            let show = button(p, "show-copied", "Show them", Look::Quiet)
+            let show = button(p, "show-copied", say!("import.show_copied"), Look::Quiet)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(Route::Library(library), tx));
             (vec![words], None, vec![show])
         }
@@ -547,7 +563,7 @@ fn selection_bar(s: &State, p: &Palette) -> El {
         .child(
             row()
                 .role("toolbar")
-                .label("Selected photos")
+                .label(say!("selection.title"))
                 .h(CONTROL + 12.0)
                 .px(6.0)
                 .gap(8.0)
@@ -557,15 +573,20 @@ fn selection_bar(s: &State, p: &Palette) -> El {
                 .border(1.0, p.line)
                 .shadow(8.0, 32.0, Color::BLACK.alpha(0.25))
                 .child(
-                    icon_button(p.ink, "clear-selection", Icon::Close, "Clear selection")
-                        .help_keys(["Esc"])
-                        .on_press(|s: &mut State| s.importing.selection.clear()),
+                    icon_button(
+                        p.ink,
+                        "clear-selection",
+                        Icon::Close,
+                        say!("selection.clear"),
+                    )
+                    .help_keys(["Esc"])
+                    .on_press(|s: &mut State| s.importing.selection.clear()),
                 )
                 .child(
-                    text(format!(
-                        "{} selected, {}",
-                        grouped(&s.importing.selection.len()),
-                        bytes_label(bytes)
+                    text(say!(
+                        "selection.count_and_size",
+                        count = number(s.importing.selection.len()),
+                        size = bytes_label(bytes)
                     ))
                     .role("status")
                     .font(theme::tabular(theme::BODY_STRONG))
@@ -573,7 +594,7 @@ fn selection_bar(s: &State, p: &Palette) -> El {
                     .pr(12.0),
                 )
                 .child(
-                    button(p, "import-selected", "Import", Look::Primary)
+                    button(p, "import-selected", say!("import.action"), Look::Primary)
                         .on_press(|s: &mut State, tx: &mut Tx| import_dialog::open(s, tx)),
                 ),
         )

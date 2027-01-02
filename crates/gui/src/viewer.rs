@@ -14,9 +14,10 @@ use crate::camera::{Camera, Frame, fit};
 use crate::days::{clock_label, moment_label};
 use crate::dialogs;
 use crate::icons::Icon;
-use crate::numbers::narrow;
+use crate::numbers::{bytes_label, narrow};
 use crate::pictures::Picture;
 use crate::state::{State, sentence};
+use crate::texts::say;
 use crate::theme::{self, CONTROL, Palette};
 use crate::widgets::{enabled, icon_button, pressable};
 
@@ -369,7 +370,7 @@ pub(crate) fn view(s: &State, viewer: &Viewer, width: f32, height: f32) -> El {
     let root = el()
         .key("viewer")
         .role("dialog")
-        .label("Viewer")
+        .label(say!("viewer.title"))
         .absolute(0.0, 0.0)
         .size(width, height)
         .fill(STAGE)
@@ -534,9 +535,9 @@ fn top_bar(viewer: &Viewer, item: &Item, width: f32) -> El {
     let live = (item.kind == Kind::Live).then(|| {
         let is_playing = viewer.clip.is_some();
         let ink = if is_playing { Color::BLACK } else { INK };
-        pressable(row().key("play-live"), "button", "Play live photo")
-            .help("Play live photo")
-            .help_keys(["Space"])
+        pressable(row().key("play-live"), "button", say!("viewer.play_live"))
+            .help(say!("viewer.play_live"))
+            .help_keys([say!("key.space")])
             .h(26.0)
             .px(10.0)
             .gap(6.0)
@@ -544,7 +545,11 @@ fn top_bar(viewer: &Viewer, item: &Item, width: f32) -> El {
             .radius(16.0)
             .fill(if is_playing { INK } else { INK.alpha(0.16) })
             .child(Icon::Live.draw(14.0).color(ink))
-            .child(text("LIVE").font(theme::TINY_STRONG).color(ink))
+            .child(
+                text(say!("viewer.live"))
+                    .font(theme::TINY_STRONG)
+                    .color(ink),
+            )
             .on_press(|s: &mut State| {
                 if let Some(viewer) = &mut s.viewer {
                     viewer.toggle_playing();
@@ -560,7 +565,7 @@ fn top_bar(viewer: &Viewer, item: &Item, width: f32) -> El {
         .items_center()
         .gradient(Color::BLACK.alpha(0.6), Color::BLACK.alpha(0.0))
         .child(
-            icon_button(INK, "close-viewer", Icon::Back, "Back to photos")
+            icon_button(INK, "close-viewer", Icon::Back, say!("viewer.back"))
                 .help_keys(["Esc"])
                 .on_press(|s: &mut State, tx: &mut Tx| s.close_viewer(tx)),
         )
@@ -574,19 +579,24 @@ fn top_bar(viewer: &Viewer, item: &Item, width: f32) -> El {
         )
         .children(live)
         .child(
-            icon_button(INK, "viewer-add", Icon::AlbumAdd, "Add to album")
+            icon_button(INK, "viewer-add", Icon::AlbumAdd, say!("albums.add"))
                 .on_press(move |s: &mut State, tx: &mut Tx| dialogs::choose_album(s, vec![id], tx)),
         )
         .child(
-            icon_button(INK, "viewer-info", Icon::Info, "Information")
+            icon_button(INK, "viewer-info", Icon::Info, say!("viewer.information"))
                 .help_keys(["I"])
                 .expanded(viewer.has_info)
                 .on_press(State::toggle_info),
         )
         .child(
-            icon_button(INK, "viewer-full-screen", Icon::FullScreen, "Full screen")
-                .help_keys(["F"])
-                .on_press(|_: &mut State, tx: &mut Tx| tx.toggle_full_screen()),
+            icon_button(
+                INK,
+                "viewer-full-screen",
+                Icon::FullScreen,
+                say!("viewer.full_screen"),
+            )
+            .help_keys(["F"])
+            .on_press(|_: &mut State, tx: &mut Tx| tx.toggle_full_screen()),
         )
 }
 
@@ -615,7 +625,7 @@ fn controls(s: &State, viewer: &Viewer, item: &Item, width: f32) -> El {
         .child(arrow(
             "previous",
             Icon::ChevronLeft,
-            "Newer",
+            say!("viewer.newer"),
             -1,
             Some(16.0),
             None,
@@ -623,7 +633,7 @@ fn controls(s: &State, viewer: &Viewer, item: &Item, width: f32) -> El {
         .child(arrow(
             "next",
             Icon::ChevronRight,
-            "Older",
+            say!("viewer.older"),
             1,
             None,
             Some(16.0),
@@ -640,14 +650,14 @@ fn player_bar(viewer: &Viewer, player: &Player, kind: Kind, width: f32) -> El {
     let time = viewer.seeking.unwrap_or_else(|| player.time());
     let share = length.map_or(0.0, |length| narrow((time / length).clamp(0.0, 1.0)));
     let (icon, label) = if player.is_playing() {
-        (Icon::Pause, "Pause")
+        (Icon::Pause, say!("viewer.pause"))
     } else {
-        (Icon::Play, "Play")
+        (Icon::Play, say!("viewer.play"))
     };
     let (sound, sound_label) = if viewer.sound.is_muted {
-        (Icon::Mute, "Turn sound on")
+        (Icon::Mute, say!("viewer.unmute"))
     } else {
-        (Icon::Volume, "Mute")
+        (Icon::Volume, say!("viewer.mute"))
     };
     let clock = |seconds: f64| {
         clock_label(
@@ -666,7 +676,7 @@ fn player_bar(viewer: &Viewer, player: &Player, kind: Kind, width: f32) -> El {
         .gradient(Color::BLACK.alpha(0.0), Color::BLACK.alpha(0.7))
         .child(
             icon_button(INK, "play", icon, label)
-                .help_keys(["Space"])
+                .help_keys([say!("key.space")])
                 .on_press(|s: &mut State| {
                     if let Some(viewer) = &mut s.viewer {
                         viewer.toggle_playing();
@@ -674,7 +684,7 @@ fn player_bar(viewer: &Viewer, player: &Player, kind: Kind, width: f32) -> El {
                 }),
         )
         .child(
-            slider("seek", "Position", share)
+            slider("seek", say!("viewer.position"), share)
                 .grow(1.0)
                 .a11y_value(times.clone())
                 .on_step(|s: &mut State, steps, _| {
@@ -699,7 +709,7 @@ fn player_bar(viewer: &Viewer, player: &Player, kind: Kind, width: f32) -> El {
                 }),
         )
         .child(
-            slider("volume", "Volume", viewer.sound.volume)
+            slider("volume", say!("viewer.volume"), viewer.sound.volume)
                 .w(96.0)
                 .on_step(|s: &mut State, steps, _| {
                     let step = if steps > 0 { 0.1 } else { -0.1 };
@@ -782,53 +792,50 @@ fn info(item: &Item, opened: Option<&Opened>, height: f32) -> El {
                     .selectable(true),
             )
     };
-    let size = item
-        .size
-        .map(|size| fact("Size", format!("{} × {}", size.width, size.height)));
+    let size = item.size.map(|size| {
+        fact(
+            say!("viewer.size"),
+            format!("{} × {}", size.width, size.height),
+        )
+    });
     let file = opened.map(|opened| {
         let folder = opened.file.parent().unwrap_or(&opened.file);
         let name = opened.file.file_name().unwrap_or_default();
         let path = opened.file.clone();
         [
-            fact("File", name.to_string_lossy().into_owned()),
-            fact("Folder", folder.display().to_string()),
-            fact("Storage", bytes_label(opened.bytes)),
-            crate::widgets::button(&p, "reveal", "Show in files", crate::widgets::Look::Quiet)
-                .self_start()
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Err(error) = tx.reveal_path(&path) {
-                        s.toast(error.to_string(), tx);
-                    }
-                }),
+            fact(say!("viewer.file"), name.to_string_lossy().into_owned()),
+            fact(say!("viewer.folder"), folder.display().to_string()),
+            fact(say!("viewer.storage"), bytes_label(opened.bytes)),
+            crate::widgets::button(
+                &p,
+                "reveal",
+                say!("viewer.reveal"),
+                crate::widgets::Look::Quiet,
+            )
+            .self_start()
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Err(error) = tx.reveal_path(&path) {
+                    s.toast(error.to_string(), tx);
+                }
+            }),
         ]
     });
     col()
         .key("info")
         .role("complementary")
-        .label("Information")
+        .label(say!("viewer.information"))
         .size(INFO, height)
         .padding(18.0)
         .gap(14.0)
         .fill(p.side)
         .scroll(ScrollSpec::default())
         .child(
-            text("Information")
+            text(say!("viewer.information"))
                 .role("heading")
                 .font(theme::HEADING)
                 .color(p.ink),
         )
-        .child(fact("Taken", moment_label(item.taken)))
+        .child(fact(say!("viewer.taken"), moment_label(item.taken)))
         .children(size)
         .children(file.into_iter().flatten())
-}
-
-pub(crate) fn bytes_label(bytes: u64) -> String {
-    const UNITS: [(u64, &str); 3] = [(1_000_000_000, "GB"), (1_000_000, "MB"), (1000, "KB")];
-    UNITS
-        .into_iter()
-        .find(|(size, _)| bytes >= *size)
-        .map_or_else(
-            || format!("{bytes} bytes"),
-            |(size, unit)| format!("{}.{} {unit}", bytes / size, bytes % size * 10 / size),
-        )
 }

@@ -7,6 +7,7 @@ use crate::importing::icon_of;
 use crate::numbers::share;
 use crate::shell::Scene;
 use crate::state::{Route, State};
+use crate::texts::{number, say};
 use crate::theme::{self, CONTROL, ICON, Palette, RADIUS};
 use crate::widgets::{icon_button, pressable, progress};
 
@@ -48,7 +49,7 @@ pub(crate) fn view(scene: &Scene) -> El {
             s,
             p,
             Icon::Photos,
-            "Photos",
+            say!("photos.title"),
             "photos",
             Route::Photos,
             None,
@@ -57,22 +58,22 @@ pub(crate) fn view(scene: &Scene) -> El {
             s,
             p,
             Icon::Album,
-            "Albums",
+            say!("albums.title"),
             "albums",
             Route::Albums,
             None,
         ))
-        .children(is_open.then(|| section(p, "Libraries")))
+        .children(is_open.then(|| section(p, say!("libraries.title"))))
         .children(divider())
         .children(libraries)
-        .children(is_open.then(|| section(p, "Import from")))
+        .children(is_open.then(|| section(p, say!("sidebar.import_from"))))
         .children(divider())
         .children(sources)
         .child(entry(
             s,
             p,
             Icon::Plus,
-            "Connect a device",
+            say!("connect.title"),
             "connect",
             Route::Connect,
             None,
@@ -80,7 +81,7 @@ pub(crate) fn view(scene: &Scene) -> El {
     col()
         .key("sidebar")
         .role("navigation")
-        .label("Sidebar")
+        .label(say!("sidebar.title"))
         .absolute(0.0, 0.0)
         .h(*height)
         .animated_width(width(s), Spring::new(0.28, 0.0))
@@ -98,9 +99,9 @@ pub(crate) fn view(scene: &Scene) -> El {
                         p.ink,
                         "toggle-sidebar",
                         Icon::Sidebar,
-                        "Show or hide labels",
+                        say!("sidebar.toggle"),
                     )
-                    .help_keys(["Ctrl", "B"])
+                    .help_keys([say!("key.control"), "B"])
                     .expanded(is_open)
                     .on_press(|s: &mut State, tx: &mut Tx| s.toggle_sidebar(tx)),
                 )
@@ -111,7 +112,7 @@ pub(crate) fn view(scene: &Scene) -> El {
             s,
             p,
             Icon::Settings,
-            "Settings",
+            say!("settings.title"),
             "settings",
             Route::Settings,
             None,
@@ -204,7 +205,7 @@ fn library_entry(s: &State, p: &Palette, library: &Library, is_open: bool) -> El
         .then(|| {
             if is_offline {
                 return Some(
-                    text("Not connected")
+                    text(say!("libraries.not_connected"))
                         .font(theme::SMALL)
                         .color(p.soft)
                         .key(format!("offline-{key}"))
@@ -213,7 +214,13 @@ fn library_entry(s: &State, p: &Palette, library: &Library, is_open: bool) -> El
                 );
             }
             let Progress { done, total } = library.progress?;
-            Some(progress_note(p, "Import", done, total, share(done, total)))
+            Some(progress_note(
+                p,
+                say!("import.action"),
+                done,
+                total,
+                share(done, total),
+            ))
         })
         .flatten();
     let described_by = format!("offline-{key}");
@@ -235,7 +242,7 @@ fn progress_note(p: &Palette, what: &str, done: u64, total: u64, share: f32) -> 
         .gap(6.0)
         .child(progress(p, what, share))
         .child(
-            text(format!("{done} of {total}"))
+            text(say!("progress", done = number(done), total = number(total)))
                 .font(theme::tabular(theme::SMALL))
                 .color(p.soft),
         )
@@ -248,7 +255,13 @@ fn source_entry(s: &State, p: &Palette, source: &Source, index: usize, is_open: 
         .and_then(|import| import.copying);
     let note = copying.filter(|_| is_open).map(|copying| {
         let share = share(copying.done_bytes, copying.total_bytes);
-        progress_note(p, "Copying", copying.done, copying.total, share)
+        progress_note(
+            p,
+            say!("import.copying"),
+            copying.done,
+            copying.total,
+            share,
+        )
     });
     let is_current = s.route == Route::Import
         && s.importing

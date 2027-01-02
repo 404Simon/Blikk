@@ -4,6 +4,7 @@ use rune::{Align, Color, Cursor, El, TextEdit, Transition, Tx, col, el, row, tex
 
 use crate::icons::Icon;
 use crate::state::State;
+use crate::texts::say;
 use crate::theme::{self, CONTROL, DIALOG_RADIUS, ICON, Palette, RADIUS};
 
 const DIALOG_WIDTH: f32 = 360.0;
@@ -168,7 +169,10 @@ pub(crate) fn answers(
         .w_full()
         .justify_end()
         .gap(8.0)
-        .child(button(p, "cancel", "Cancel", Look::Quiet).on_press(|s: &mut State| s.dialog = None))
+        .child(
+            button(p, "cancel", say!("dialog.cancel"), Look::Quiet)
+                .on_press(|s: &mut State| s.dialog = None),
+        )
         .child(
             enabled(button(p, "confirm", confirm, look), is_ready)
                 .default_button()

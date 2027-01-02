@@ -4,8 +4,8 @@ use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 
 use crate::icons::Icon;
 use crate::import_dialog::{self, ImportForm};
-use crate::numbers::counted;
 use crate::state::{Route, State};
+use crate::texts::{say, say_count};
 use crate::theme::{self, CONTROL, ICON, Palette, RADIUS};
 use crate::widgets::{Look, answers, dialog, field, pressable};
 
@@ -63,21 +63,22 @@ pub(crate) fn view(s: &State, p: &Palette, open: &Dialog, height: f32) -> El {
     match open {
         Dialog::Name { what, edit } => {
             let (title, confirm) = match what {
-                Naming::NewAlbum(_) => ("New album", "Create"),
-                Naming::Album(_) => ("Rename album", "Rename"),
-                Naming::Library(_) => ("Rename library", "Rename"),
+                Naming::NewAlbum(_) => (say!("albums.new"), say!("dialog.create")),
+                Naming::Album(_) => (say!("albums.rename"), say!("dialog.rename")),
+                Naming::Library(_) => (say!("libraries.rename_title"), say!("dialog.rename")),
             };
             let is_ready = !edit.text.trim().is_empty();
-            let content = col()
-                .w_full()
-                .gap(20.0)
-                .child(field(p, edit, FIELD, "Name").on_edit_opt(
-                    |s: &mut State| match &mut s.dialog {
-                        Some(Dialog::Name { edit, .. }) => Some(edit),
-                        _ => None,
-                    },
-                ))
-                .child(answers(p, confirm, Look::Primary, is_ready, save_name));
+            let content =
+                col()
+                    .w_full()
+                    .gap(20.0)
+                    .child(field(p, edit, FIELD, say!("dialog.name")).on_edit_opt(
+                        |s: &mut State| match &mut s.dialog {
+                            Some(Dialog::Name { edit, .. }) => Some(edit),
+                            _ => None,
+                        },
+                    ))
+                    .child(answers(p, confirm, Look::Primary, is_ready, save_name));
             dialog(p, title, height, content)
         }
         Dialog::ChooseAlbum(items) => choose_view(s, p, items, height),
@@ -86,12 +87,12 @@ pub(crate) fn view(s: &State, p: &Palette, open: &Dialog, height: f32) -> El {
         Dialog::DeleteAlbum(album) => {
             let album = *album;
             let name = s.album(album).map_or("", |album| album.name.as_str());
-            let note = "The photos in it stay in your libraries.";
+            let note = say!("albums.delete_note");
             confirm_view(
                 p,
-                &format!("Delete “{name}”?"),
+                &say!("albums.delete_question", album = name),
                 note,
-                "Delete",
+                say!("dialog.delete"),
                 height,
                 {
                     move |s, _| {
@@ -106,12 +107,12 @@ pub(crate) fn view(s: &State, p: &Palette, open: &Dialog, height: f32) -> El {
             let name = s
                 .library(library)
                 .map_or("", |library| library.name.as_str());
-            let note = "Blikk stops showing these photos. Every file stays where it is.";
+            let note = say!("libraries.remove_note");
             confirm_view(
                 p,
-                &format!("Remove “{name}”?"),
+                &say!("libraries.remove_question", library = name),
                 note,
-                "Remove",
+                say!("dialog.remove"),
                 height,
                 {
                     move |s, _| {
@@ -165,7 +166,7 @@ fn save_name(s: &mut State, _: &mut Tx) {
 }
 
 fn added_to(album: &str) -> String {
-    format!("Added to “{album}”")
+    say!("albums.added", album = album)
 }
 
 pub(crate) fn entry(p: &Palette, key: String, icon: Icon, name: &str, note: Option<String>) -> El {
@@ -190,7 +191,7 @@ pub(crate) fn entry(p: &Palette, key: String, icon: Icon, name: &str, note: Opti
 
 fn choose_library_view(s: &State, p: &Palette, height: f32) -> El {
     let Some(source) = s.importing.source() else {
-        return dialog(p, "Import into", height, col());
+        return dialog(p, say!("import.into_title"), height, col());
     };
     let libraries = s.import_targets(&source.device).into_iter().map(|library| {
         let (id, source) = (library.id, source.clone());
@@ -209,16 +210,22 @@ fn choose_library_view(s: &State, p: &Palette, height: f32) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .children(libraries);
-    dialog(p, "Import into", height, content)
+    dialog(p, say!("import.into_title"), height, content)
 }
 
 fn choose_view(s: &State, p: &Palette, items: &[ItemId], height: f32) -> El {
     let new = items.to_vec();
-    let new = entry(p, "choose-new".to_owned(), Icon::Plus, "New album", None)
-        .on_press(move |s: &mut State, tx: &mut Tx| name_album(s, new.clone(), tx));
+    let new = entry(
+        p,
+        "choose-new".to_owned(),
+        Icon::Plus,
+        say!("albums.new"),
+        None,
+    )
+    .on_press(move |s: &mut State, tx: &mut Tx| name_album(s, new.clone(), tx));
     let albums = s.albums.iter().map(|album| {
         let (id, name, items) = (album.id, album.name.clone(), items.to_vec());
-        let count = counted(&album.items.len());
+        let count = say_count!("items", album.items.len());
         entry(
             p,
             format!("choose-{}", id.0),
@@ -245,5 +252,5 @@ fn choose_view(s: &State, p: &Palette, items: &[ItemId], height: f32) -> El {
         .scroll(ScrollSpec::default())
         .child(new)
         .children(albums);
-    dialog(p, "Add to album", height, content)
+    dialog(p, say!("albums.add"), height, content)
 }

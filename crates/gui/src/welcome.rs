@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use rune::{El, Tx, col, row, text};
 
 use crate::state::State;
+use crate::texts::say;
 use crate::theme::{self, Palette};
 use crate::widgets::{Look, button};
 
@@ -15,49 +16,45 @@ pub(crate) fn view(s: &State, p: &Palette, width: f32, height: f32) -> El {
     let suggested = s.pictures_folder.clone();
     let has_suggestion = suggested.is_some();
     let suggestion = suggested.map(|folder| {
-        let label = format!("Use {}", short(&folder));
+        let label = say!("welcome.use", folder = short(&folder));
         button(p, "use-pictures", &label, Look::Primary)
             .on_press(move |s: &mut State| s.add_library(&folder))
     });
     let (label, look) = if has_suggestion {
-        ("Choose another folder", Look::Quiet)
+        (say!("welcome.choose_other"), Look::Quiet)
     } else {
-        ("Choose a folder", Look::Primary)
+        (say!("welcome.choose"), Look::Primary)
     };
-    col()
-        .size(width, height)
-        .padding(32.0)
-        .center()
-        .child(
-            col()
-                .w(WIDTH)
-                .max_w_full()
-                .gap(12.0)
-                .child(
-                    text("Where are your photos?")
-                        .role("heading")
-                        .font(theme::DISPLAY)
-                        .color(p.ink)
-                        .wrap(),
-                )
-                .child(
-                    text("Blikk shows the photos and videos of a folder by date and keeps up as new ones arrive. Your files stay as they are.")
-                        .font(theme::BODY)
-                        .color(p.soft)
-                        .wrap(),
-                )
-                .child(
-                    row()
-                        .flex_wrap()
-                        .gap(8.0)
-                        .pt(12.0)
-                        .children(suggestion)
-                        .child(
-                            button(p, "choose-folder", label, look)
-                                .on_press(|_: &mut State, tx: &mut Tx| State::choose_library(tx, None)),
-                        ),
-                ),
-        )
+    col().size(width, height).padding(32.0).center().child(
+        col()
+            .w(WIDTH)
+            .max_w_full()
+            .gap(12.0)
+            .child(
+                text(say!("welcome.title"))
+                    .role("heading")
+                    .font(theme::DISPLAY)
+                    .color(p.ink)
+                    .wrap(),
+            )
+            .child(
+                text(say!("welcome.about"))
+                    .font(theme::BODY)
+                    .color(p.soft)
+                    .wrap(),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(8.0)
+                    .pt(12.0)
+                    .children(suggestion)
+                    .child(
+                        button(p, "choose-folder", label, look)
+                            .on_press(|_: &mut State, tx: &mut Tx| State::choose_library(tx, None)),
+                    ),
+            ),
+    )
 }
 
 fn home() -> Option<PathBuf> {

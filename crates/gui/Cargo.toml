@@ -13,9 +13,11 @@ icondata_core.workspace = true
 icondata_lu.workspace = true
 jiff.workspace = true
 rune.workspace = true
+rune-i18n = { workspace = true, features = ["runtime"] }
 
 [build-dependencies]
 data-encoding.workspace = true
+rune-i18n = { workspace = true, features = ["codegen"] }
 sha2.workspace = true
 
 [dev-dependencies]

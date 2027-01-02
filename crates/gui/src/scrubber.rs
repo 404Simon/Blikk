@@ -4,6 +4,7 @@ use rune::{Cursor, Drag, El, Phase, PointerEvent, Tx, el, row, text};
 
 use crate::days::month_label;
 use crate::state::State;
+use crate::texts::say;
 use crate::theme::{self, Palette};
 
 pub(crate) const WIDTH: f32 = 56.0;
@@ -87,7 +88,7 @@ pub(crate) fn view(s: &State, p: &Palette, height: f32) -> El {
         .map_or_else(String::new, |month| month_label(month.first_day));
     el().key("scrubber")
         .role("slider")
-        .label("Timeline")
+        .label(say!("photos.timeline"))
         .a11y_value(current)
         .range_value(s.scroll.offset(), 0.0, s.layout.height.max(1.0))
         .range_step(STEP)

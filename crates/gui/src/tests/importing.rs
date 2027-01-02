@@ -8,9 +8,8 @@ use blikk_core::item::{AlbumId, LibraryId, LocalTime, Presence};
 use blikk_core::protocol::{Copy, Event, Request, Response, Snapshot};
 use rune::{FileDialogKind, Key, Mods};
 
-use super::bench::{Bench, START, library, photos, snapshot};
+use super::bench::{Bench, START, Screen, USUAL, library, photos, snapshot};
 use super::{all_problems, drive};
-use crate::SIZE;
 use crate::drives::source_of;
 use crate::state::Route;
 
@@ -75,8 +74,8 @@ fn order(bench: &mut Bench) -> Request {
     }
 }
 
-fn open_at(size: (f32, f32), dark: bool) -> Bench {
-    let mut bench = Bench::new(size, dark, with_camera());
+fn open_at(screen: Screen) -> Bench {
+    let mut bench = Bench::new(screen, with_camera());
     bench.click("go-source-0");
     assert_eq!(
         order(&mut bench),
@@ -90,15 +89,15 @@ fn open_at(size: (f32, f32), dark: bool) -> Bench {
     bench
 }
 
-fn listed_at(size: (f32, f32), dark: bool) -> Bench {
-    let mut bench = open_at(size, dark);
+fn listed_at(screen: Screen) -> Bench {
+    let mut bench = open_at(screen);
     bench.tell(Event::Shots(shots()));
     bench.tell(Event::Import(Some(import(Stage::Ready))));
     bench
 }
 
 fn listed() -> Bench {
-    listed_at(SIZE, true)
+    listed_at(USUAL)
 }
 
 fn choose_folder(bench: &mut Bench, folder: &str) {
@@ -147,8 +146,8 @@ fn missing() -> Vec<ShotId> {
 
 #[test]
 fn every_step_of_an_import_is_accessible_and_fits_the_window() {
-    let problems = all_problems(|size, dark, check| {
-        let mut bench = open_at(size, dark);
+    let problems = all_problems(|screen, check| {
+        let mut bench = open_at(screen);
         check(&bench, "connecting");
         bench.tell(Event::Import(Some(import(Stage::Locked))));
         check(&bench, "locked");
@@ -230,7 +229,7 @@ fn every_step_of_an_import_is_accessible_and_fits_the_window() {
 
 #[test]
 fn a_new_drive_leads_to_its_import() {
-    let mut bench = Bench::new(SIZE, true, with_camera());
+    let mut bench = Bench::new(USUAL, with_camera());
     bench.click("drive-import");
 
     assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
@@ -252,8 +251,7 @@ fn a_locked_phone_says_what_to_do_on_it() {
             name: "My phone".to_owned(),
         };
         let mut bench = Bench::new(
-            SIZE,
-            true,
+            USUAL,
             Snapshot {
                 sources: vec![phone.clone()],
                 ..snapshot(photos(3, 3))
@@ -276,7 +274,7 @@ fn a_locked_phone_says_what_to_do_on_it() {
 
 #[test]
 fn a_silent_phone_has_to_be_connected_again() {
-    let mut bench = open_at(SIZE, true);
+    let mut bench = open_at(USUAL);
 
     bench.tell(Event::Import(Some(import(Stage::Silent))));
 
@@ -285,7 +283,7 @@ fn a_silent_phone_has_to_be_connected_again() {
 
 #[test]
 fn a_device_that_is_connected_as_told_is_opened() {
-    let mut bench = Bench::new(SIZE, true, snapshot(photos(3, 3)));
+    let mut bench = Bench::new(USUAL, snapshot(photos(3, 3)));
     bench.click("go-connect");
     assert!(bench.shows("“File transfer”") && bench.shows("“Trust”"));
 
@@ -297,7 +295,7 @@ fn a_device_that_is_connected_as_told_is_opened() {
 
 #[test]
 fn a_device_does_not_interrupt_another_page() {
-    let mut bench = Bench::new(SIZE, true, snapshot(photos(3, 3)));
+    let mut bench = Bench::new(USUAL, snapshot(photos(3, 3)));
 
     bench.tell(Event::Sources(vec![camera()]));
 
@@ -332,8 +330,7 @@ fn a_drive_is_not_imported_into_itself() {
         folder: PathBuf::from("DCIM"),
     };
     let mut bench = Bench::new(
-        SIZE,
-        true,
+        USUAL,
         Snapshot {
             libraries: vec![on_camera],
             ..with_camera()
@@ -348,7 +345,7 @@ fn a_drive_is_not_imported_into_itself() {
 
 #[test]
 fn an_import_that_cannot_be_opened_leads_back() {
-    let mut bench = Bench::new(SIZE, true, with_camera());
+    let mut bench = Bench::new(USUAL, with_camera());
     bench.click("go-source-0");
     order(&mut bench);
     bench.answer(Err("connect the drive first".to_owned()));
@@ -608,8 +605,7 @@ fn an_import_that_closed_while_the_service_was_away_leads_back() {
 #[test]
 fn only_the_newest_opening_counts() {
     let mut bench = Bench::new(
-        SIZE,
-        true,
+        USUAL,
         Snapshot {
             sources: vec![camera(), source_of(&drive("SANDISK"))],
             ..with_camera()
@@ -655,7 +651,7 @@ fn a_refused_import_is_not_offered_for_another_listing() {
 
 #[test]
 fn an_empty_card_is_not_called_imported() {
-    let mut bench = open_at(SIZE, true);
+    let mut bench = open_at(USUAL);
     bench.tell(Event::Shots(Vec::new()));
     bench.tell(Event::Import(Some(import(Stage::Ready))));
     assert!(bench.shows("There are no photos or videos on CANON."));
@@ -672,7 +668,7 @@ fn photos_that_are_missing_are_never_called_imported() {
         ..LeftOut::default()
     };
     for left_out in [in_icloud, unreadable] {
-        let mut bench = open_at(SIZE, true);
+        let mut bench = open_at(USUAL);
         bench.tell(Event::Shots(Vec::new()));
         bench.tell(Event::Import(Some(Import {
             left_out,
@@ -705,7 +701,7 @@ fn files_that_are_left_out_are_named_even_after_copying() {
 
 #[test]
 fn files_blikk_cannot_open_are_never_called_imported() {
-    let mut bench = open_at(SIZE, true);
+    let mut bench = open_at(USUAL);
     bench.tell(Event::Shots(vec![shot(0, ShotState::Known)]));
     bench.tell(Event::Import(Some(Import {
         left_out: LeftOut {
@@ -793,7 +789,10 @@ fn arrow_keys_walk_through_the_shots() {
 
 #[test]
 fn previews_are_asked_for_a_few_at_once() {
-    let mut bench = open_at((2560.0, 1440.0), true);
+    let mut bench = open_at(Screen {
+        size: (2560.0, 1440.0),
+        ..USUAL
+    });
     let many = (0..5000).map(|id| shot(id, ShotState::New)).collect();
     bench.tell(Event::Shots(many));
     bench.tell(Event::Import(Some(import(Stage::Ready))));

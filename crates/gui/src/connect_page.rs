@@ -2,6 +2,7 @@ use rune::{El, ScrollSpec, col, row, text};
 
 use crate::icons::Icon;
 use crate::shell::{MARGIN, Scene};
+use crate::texts::say;
 use crate::theme::{self, Palette};
 
 const TITLE: f32 = 60.0;
@@ -22,7 +23,7 @@ pub(crate) fn view(scene: &Scene) -> El {
         .scroll(ScrollSpec::default())
         .child(
             row().h(TITLE).items_center().child(
-                text("Connect a device")
+                text(say!("connect.title"))
                     .role("heading")
                     .font(theme::TITLE)
                     .color(p.ink),
@@ -34,7 +35,7 @@ pub(crate) fn view(scene: &Scene) -> El {
                 .max_w(WIDTH)
                 .gap(24.0)
                 .child(
-                    text("The import opens by itself as soon as Blikk sees the device. Nothing on it is ever changed.")
+                    text(say!("connect.about"))
                         .font(theme::BODY)
                         .color(p.soft)
                         .wrap(),
@@ -42,27 +43,24 @@ pub(crate) fn view(scene: &Scene) -> El {
                 .child(guide(
                     p,
                     Icon::Phone,
-                    "Android phone",
+                    say!("connect.android"),
                     &[
-                        "Connect it with a cable and unlock it.",
-                        "Swipe down and tap the notification about USB.",
-                        "Choose “File transfer”. Most phones need this every time.",
+                        say!("connect.cable"),
+                        say!("connect.android_notification"),
+                        say!("connect.android_choose"),
                     ],
                 ))
                 .child(guide(
                     p,
                     Icon::Phone,
-                    "iPhone",
-                    &[
-                        "Connect it with a cable and unlock it.",
-                        "Tap “Trust” if it asks about this computer.",
-                    ],
+                    say!("connect.iphone"),
+                    &[say!("connect.cable"), say!("connect.iphone_trust")],
                 ))
                 .child(guide(
                     p,
                     Icon::Import,
-                    "Memory card or drive",
-                    &["Plug it in."],
+                    say!("connect.drive"),
+                    &[say!("connect.drive_plug_in")],
                 )),
         )
 }

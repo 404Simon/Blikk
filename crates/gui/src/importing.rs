@@ -10,10 +10,10 @@ use rune::Tx;
 
 use crate::dialogs::Dialog;
 use crate::icons::Icon;
-use crate::numbers::grouped;
 use crate::pictures::{Picture, Pictures};
 use crate::selection::Selection;
 use crate::state::{Route, State, sentence};
+use crate::texts::{number, say, say_count};
 
 const PREVIEWS_AT_ONCE: usize = 24;
 
@@ -110,7 +110,7 @@ pub(crate) fn with_failed(copied: String, import: &Import) -> String {
     if import.failed == 0 {
         return copied;
     }
-    format!("{copied}, {} could not be copied", grouped(&import.failed))
+    say_count!("import.not_copied", import.failed, outcome = copied)
 }
 
 fn is_on(library: &Library, device: &Device) -> bool {
@@ -169,7 +169,7 @@ impl State {
             .map(|library| library.id);
         match target {
             Some(library) => self.import_into(source, library, tx),
-            None => self.toast("Add a folder for your photos first", tx),
+            None => self.toast(say!("import.needs_library"), tx),
         }
     }
 
@@ -220,12 +220,15 @@ impl State {
         let name = &import.source.name;
         match &import.stage {
             Stage::Failed(reason) => {
-                self.toast(format!("The import from {name} stopped: {reason}"), tx);
+                self.toast(
+                    say!("import.stopped_why", device = name, reason = reason),
+                    tx,
+                );
             }
             Stage::Closed => {
-                let copied = format!("{} copied", grouped(&import.copied));
+                let copied = say!("import.copied", count = number(import.copied));
                 let outcome = with_failed(copied, import);
-                self.toast(format!("The import from {name} is done, {outcome}"), tx);
+                self.toast(say!("import.done", device = name, outcome = outcome), tx);
             }
             Stage::Connecting
             | Stage::Locked

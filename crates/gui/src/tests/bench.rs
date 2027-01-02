@@ -22,10 +22,10 @@ use rune::prefs::Prefs;
 use rune::{A11yAuditOptions, A11yAuditRule, ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
 use tempfile::TempDir;
 
-use crate::app;
 use crate::link::Forward;
 use crate::preferences::Preferences;
 use crate::state::State;
+use crate::{SIZE, app};
 
 const FRAME: f64 = 1.0 / 60.0;
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -112,8 +112,21 @@ pub(super) fn snapshot(items: Vec<Item>) -> Snapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Screen {
+    pub(super) size: (f32, f32),
+    pub(super) dark: bool,
+    pub(super) language: &'static str,
+}
+
+pub(super) const USUAL: Screen = Screen {
+    size: SIZE,
+    dark: true,
+    language: "en",
+};
+
 impl Bench {
-    pub(super) fn new(size: (f32, f32), dark: bool, snapshot: Snapshot) -> Self {
+    pub(super) fn new(screen: Screen, snapshot: Snapshot) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let paths = Paths::within(folder.path());
         for item in snapshot.items.iter().take(20) {
@@ -124,12 +137,14 @@ impl Bench {
                 .unwrap();
         }
         let environment = Env {
-            system_dark: dark,
+            system_dark: screen.dark,
             ..Env::default()
         };
-        let app = app(paths, Preferences::new(Prefs::memory()));
+        let mut preferences = Preferences::new(Prefs::memory());
+        preferences.set_language(Some(screen.language));
+        let app = app(paths, preferences);
         let handle = app.handle();
-        let mut rt = app.headless_runtime(size, environment);
+        let mut rt = app.headless_runtime(screen.size, environment);
         rt.frame(0.0);
         let (ours, service) = UnixStream::pair().unwrap();
         let (sender, requests) = channel();

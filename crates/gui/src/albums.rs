@@ -4,10 +4,11 @@ use rune::{El, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
 
 use crate::dialogs::{self, Dialog};
 use crate::icons::Icon;
-use crate::numbers::{counted, float};
+use crate::numbers::float;
 use crate::pictures::Picture;
 use crate::shell::{MARGIN, Scene};
 use crate::state::{Route, State};
+use crate::texts::{say, say_count};
 use crate::theme::{self, Palette};
 use crate::widgets::{Look, button, icon_button, pressable};
 
@@ -46,13 +47,13 @@ pub(crate) fn view(scene: &Scene) -> El {
                 .items_center()
                 .justify_between()
                 .child(
-                    text("Albums")
+                    text(say!("albums.title"))
                         .role("heading")
                         .font(theme::TITLE)
                         .color(p.ink),
                 )
                 .child(
-                    button(p, "new-album", "New album", Look::Primary).on_press(
+                    button(p, "new-album", say!("albums.new"), Look::Primary).on_press(
                         |s: &mut State, tx: &mut Tx| dialogs::name_album(s, Vec::new(), tx),
                     ),
                 ),
@@ -66,7 +67,7 @@ pub(crate) fn view(scene: &Scene) -> El {
                 .children(covers),
         )
         .children(s.albums.is_empty().then(|| {
-            text("Albums collect photos from all your libraries. The files stay where they are.")
+            text(say!("albums.about"))
                 .font(theme::BODY)
                 .color(p.soft)
                 .wrap()
@@ -90,7 +91,7 @@ fn card(s: &State, p: &Palette, album: &Album, first: Option<&Item>, size: f32) 
             face.child(Icon::Album.draw(32.0).color(p.soft))
         }
     };
-    let count = counted(&album.items.len());
+    let count = say_count!("items", album.items.len());
     pressable(
         col().key(format!("album-{}", id.0)),
         "link",
@@ -113,9 +114,9 @@ fn card(s: &State, p: &Palette, album: &Album, first: Option<&Item>, size: f32) 
 
 pub(crate) fn actions(p: &Palette, album: AlbumId) -> [El; 2] {
     [
-        icon_button(p.soft, "rename-album", Icon::Edit, "Rename album")
+        icon_button(p.soft, "rename-album", Icon::Edit, say!("albums.rename"))
             .on_press(move |s: &mut State, tx: &mut Tx| dialogs::rename_album(s, album, tx)),
-        icon_button(p.soft, "delete-album", Icon::Trash, "Delete album")
+        icon_button(p.soft, "delete-album", Icon::Trash, say!("albums.delete"))
             .on_press(move |s: &mut State| s.dialog = Some(Dialog::DeleteAlbum(album))),
     ]
 }

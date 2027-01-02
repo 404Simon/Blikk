@@ -8,8 +8,8 @@ use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use crate::days::date_time;
 use crate::dialogs::{Dialog, entry};
 use crate::icons::Icon;
-use crate::numbers::counted;
 use crate::state::{Route, State, sentence};
+use crate::texts::{say, say_count};
 use crate::theme::{self, Palette, RADIUS};
 use crate::widgets::{Look, answers, dialog, field, pressable};
 
@@ -104,7 +104,7 @@ fn pick_folder(s: &mut State) {
         };
         let chosen = form.folder.as_ref().map(|folder| root.join(folder.path()));
         let options = FileDialogOptions {
-            title: "Choose a folder for the import".to_owned(),
+            title: say!("import.folder_choose").to_owned(),
             directory: Some(chosen.unwrap_or(root)),
             ..FileDialogOptions::default()
         };
@@ -138,8 +138,8 @@ pub(crate) fn view(s: &State, p: &Palette, form: &ImportForm, height: f32) -> El
         p,
         "by-day",
         "radio",
-        "A folder for each day",
-        &format!("Like {day}"),
+        say!("import.folder_by_day"),
+        &say!("import.folder_by_day_note", folder = day),
         form.folder.is_none(),
     )
     .on_press(|s: &mut State| {
@@ -151,16 +151,16 @@ pub(crate) fn view(s: &State, p: &Palette, form: &ImportForm, height: f32) -> El
     });
     let chosen = form.folder.as_ref().map(|folder| {
         let place = Path::new(library).join(folder.path());
-        format!("{}, press to change", place.display())
+        say!("import.folder_chosen", folder = place.display())
     });
     let one = option(
         p,
         "one-folder",
         "radio",
-        "A folder you choose",
+        say!("import.folder_one"),
         chosen
             .as_deref()
-            .unwrap_or("Pick one or create it in the folder window"),
+            .unwrap_or_else(|| say!("import.folder_one_note")),
         form.folder.is_some(),
     )
     .on_press(pick_folder);
@@ -168,8 +168,8 @@ pub(crate) fn view(s: &State, p: &Palette, form: &ImportForm, height: f32) -> El
         p,
         "to-album",
         "checkbox",
-        "Also add them to an album",
-        "Albums only point to the files",
+        say!("import.album_too"),
+        say!("import.album_note"),
         form.has_album,
     )
     .on_press(|s: &mut State, tx: &mut Tx| {
@@ -190,7 +190,7 @@ pub(crate) fn view(s: &State, p: &Palette, form: &ImportForm, height: f32) -> El
         .gap(4.0)
         .scroll(ScrollSpec::default())
         .child(
-            text(format!("Where in “{library}” should they go?"))
+            text(say!("import.where", library = library))
                 .font(theme::BODY)
                 .color(p.soft)
                 .wrap()
@@ -201,7 +201,7 @@ pub(crate) fn view(s: &State, p: &Palette, form: &ImportForm, height: f32) -> El
                 .w_full()
                 .gap(4.0)
                 .role("radiogroup")
-                .label("Folder")
+                .label(say!("import.folder"))
                 .child(by_day)
                 .child(one),
         )
@@ -209,21 +209,27 @@ pub(crate) fn view(s: &State, p: &Palette, form: &ImportForm, height: f32) -> El
         .child(to_album)
         .children(album)
         .child(
-            text(format!("The files on {source} stay as they are."))
+            text(say!("import.promise", device = source))
                 .key("promise")
                 .font(theme::SMALL)
                 .color(p.soft)
                 .wrap()
                 .pt(8.0),
         );
-    let title = format!("Import {}", counted(&form.shots.len()));
+    let title = say_count!("import.items", form.shots.len());
     let content = col()
         .w_full()
         .shrink()
         .min_h(0.0)
         .gap(16.0)
         .child(content)
-        .child(answers(p, "Import", Look::Primary, form.is_ready(), start));
+        .child(answers(
+            p,
+            say!("import.action"),
+            Look::Primary,
+            form.is_ready(),
+            start,
+        ));
     dialog(p, &title, height, content)
 }
 
@@ -281,11 +287,11 @@ fn option(p: &Palette, key: &str, role: &'static str, label: &str, note: &str, i
 
 fn album_choice(s: &State, p: &Palette, form: &ImportForm) -> El {
     let hint = match form.album(&s.albums) {
-        Some(AlbumChoice::Existing(_)) => "They join the photos in this album",
-        Some(AlbumChoice::New(_)) => "Creates a new album",
-        None => "Pick an album or type a name",
+        Some(AlbumChoice::Existing(_)) => say!("import.album_existing"),
+        Some(AlbumChoice::New(_)) => say!("import.album_new"),
+        None => say!("import.album_none"),
     };
-    let input = field(p, &form.album, ALBUM, "Album name")
+    let input = field(p, &form.album, ALBUM, say!("import.album_name"))
         .on_edit_opt(|s: &mut State| self::form(s).map(|form| &mut form.album));
     let typed = form.album.text.trim().to_lowercase();
     let albums = s.albums.iter();

@@ -1,3 +1,5 @@
+use std::iter;
+
 use blikk_core::item::{Library, Place, Presence};
 use blikk_core::protocol::VERSION;
 use rune::{El, ScrollSpec, Tx, col, row, text};
@@ -7,6 +9,7 @@ use crate::icons::Icon;
 use crate::preferences::Theme;
 use crate::shell::{MARGIN, Scene};
 use crate::state::State;
+use crate::texts::{I18N, say};
 use crate::theme::{self, ICON, Palette, RADIUS};
 use crate::widgets::{Look, button, choice, icon_button};
 
@@ -21,27 +24,27 @@ pub(crate) fn view(scene: &Scene) -> El {
         height,
     } = scene;
     let themes = Theme::ALL.map(|theme| (theme.label(), theme == s.preferences.theme));
-    let appearance = row()
+    let themes = choice(p, "theme", say!("settings.theme"), &themes, |s, index| {
+        if let Some(theme) = Theme::ALL.get(index) {
+            s.preferences.set_theme(*theme);
+        }
+    });
+    let appearance = col()
         .w_full()
-        .items_center()
-        .justify_between()
-        .child(text("Theme").font(theme::BODY).color(p.ink))
-        .child(choice(p, "theme", "Theme", &themes, |s, index| {
-            if let Some(theme) = Theme::ALL.get(index) {
-                s.preferences.set_theme(*theme);
-            }
-        }));
+        .gap(10.0)
+        .child(setting(p, say!("settings.theme"), themes))
+        .child(setting(p, say!("settings.language"), languages(s, p)));
     let libraries = col()
         .w_full()
         .gap(4.0)
         .children(s.libraries.iter().map(|library| library_row(p, library)))
         .child(
-            button(p, "add-library", "Add folder", Look::Quiet)
+            button(p, "add-library", say!("libraries.add"), Look::Quiet)
                 .self_start()
                 .mt(12.0)
                 .on_press(|_: &mut State, tx: &mut Tx| State::choose_library(tx, None)),
         );
-    let note = "Blikk never changes, moves or deletes a file in your libraries.";
+    let note = say!("libraries.note");
     col()
         .key("settings")
         .size(*width, *height)
@@ -50,7 +53,7 @@ pub(crate) fn view(scene: &Scene) -> El {
         .scroll(ScrollSpec::default())
         .child(
             row().h(TITLE).items_center().child(
-                text("Settings")
+                text(say!("settings.title"))
                     .role("heading")
                     .font(theme::TITLE)
                     .color(p.ink),
@@ -61,14 +64,48 @@ pub(crate) fn view(scene: &Scene) -> El {
                 .w_full()
                 .max_w(WIDTH)
                 .gap(28.0)
-                .child(section(p, "Libraries", Some(note), libraries))
-                .child(section(p, "Appearance", None, appearance))
+                .child(section(p, say!("libraries.title"), Some(note), libraries))
+                .child(section(p, say!("settings.appearance"), None, appearance))
                 .child(
                     text(format!("Blikk {VERSION}"))
                         .font(theme::SMALL)
                         .color(p.soft),
                 ),
         )
+}
+
+fn setting(p: &Palette, label: &str, control: El) -> El {
+    row()
+        .w_full()
+        .flex_wrap()
+        .gap(8.0)
+        .items_center()
+        .justify_between()
+        .child(text(label).font(theme::BODY).color(p.ink))
+        .child(control)
+}
+
+fn languages(s: &State, p: &Palette) -> El {
+    let chosen = s.preferences.language();
+    let known = I18N.locales().iter();
+    let options: Vec<_> = iter::once((say!("settings.system"), None))
+        .chain(known.map(|locale| (locale.label(), Some(locale.id()))))
+        .collect();
+    let labels: Vec<_> = options
+        .iter()
+        .map(|(label, id)| (*label, *id == chosen))
+        .collect();
+    choice(
+        p,
+        "language",
+        say!("settings.language"),
+        &labels,
+        move |s, index| {
+            if let Some((_, language)) = options.get(index) {
+                s.preferences.set_language(*language);
+            }
+        },
+    )
 }
 
 fn section(p: &Palette, title: &str, note: Option<&str>, content: El) -> El {
@@ -93,11 +130,14 @@ fn library_row(p: &Palette, library: &Library) -> El {
     let id = library.id;
     let (icon, place) = match &library.place {
         Place::Folder(folder) => (Icon::Folder, folder.display().to_string()),
-        Place::Drive { folder, .. } => (Icon::Drive, format!("Drive, {}", folder.display())),
+        Place::Drive { folder, .. } => (
+            Icon::Drive,
+            say!("libraries.on_drive", folder = folder.display()),
+        ),
     };
     let place = match library.presence {
         Presence::Online => place,
-        Presence::Offline => format!("{place}, not connected"),
+        Presence::Offline => say!("libraries.place_offline", place = place),
     };
     let name = library.name.as_str();
     row()
@@ -127,7 +167,7 @@ fn library_row(p: &Palette, library: &Library) -> El {
                 p.soft,
                 &format!("rename-library-{}", id.0),
                 Icon::Edit,
-                &format!("Rename {name}"),
+                &say!("libraries.rename", library = name),
             )
             .on_press(move |s: &mut State, tx: &mut Tx| dialogs::rename_library(s, id, tx)),
         )
@@ -136,7 +176,7 @@ fn library_row(p: &Palette, library: &Library) -> El {
                 p.soft,
                 &format!("forget-library-{}", id.0),
                 Icon::Trash,
-                &format!("Remove {name}"),
+                &say!("libraries.remove", library = name),
             )
             .on_press(move |s: &mut State| s.dialog = Some(Dialog::ForgetLibrary(id))),
         )

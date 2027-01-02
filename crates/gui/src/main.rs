@@ -25,6 +25,7 @@ mod settings;
 mod shell;
 mod sidebar;
 mod state;
+mod texts;
 mod theme;
 mod viewer;
 mod welcome;
@@ -67,6 +68,8 @@ fn service() -> std::io::Result<PathBuf> {
 }
 
 fn app(paths: Paths, preferences: Preferences) -> App<State> {
+    texts::speak(preferences.language());
+    texts::name_menus();
     let mut spec = AppSpec::without_init("Blikk", SIZE, shell::view);
     spec.min_size = Some(MIN_SIZE);
     spec.fonts = &[FIGTREE];
