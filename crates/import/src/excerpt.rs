@@ -20,6 +20,7 @@ pub struct Excerpt {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Part {
     at: u64,
+    #[serde(with = "serde_bytes")]
     content: Vec<u8>,
 }
 
