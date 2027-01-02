@@ -4,9 +4,11 @@
 )]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::ops::ControlFlow;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -287,6 +289,26 @@ fn leftovers_of_a_killed_import_are_removed_and_nothing_else() {
         library.contents(),
         contents(&[(&notes, "mine"), (&photo, "mine")])
     );
+}
+
+#[test]
+fn names_that_are_too_long_are_shortened() {
+    let library = Library::with(&[]);
+    let long = format!("{}.jpg", "a".repeat(251));
+    let invalid = [[0xff; 100].as_slice(), b".jpg"].concat();
+    for content in ["sea", "lake"] {
+        for name in [OsStr::new(&long), OsStr::from_bytes(&invalid)] {
+            let mut phone = Fake::default();
+            phone.files.insert(name.into(), content.into());
+            library.import(&mut phone, "trip", &[]).unwrap();
+        }
+    }
+
+    let contents = library.contents();
+    assert_eq!(contents[&format!("trip/{long}")], "sea");
+    let second = format!("trip/{} (2).jpg", "a".repeat(247));
+    assert_eq!(contents[&second], "lake");
+    assert_eq!(contents.len(), 4);
 }
 
 #[test]

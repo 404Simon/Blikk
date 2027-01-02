@@ -19,6 +19,7 @@ use crate::source::{Error, Result, Source, SourceFile};
 pub const UNFINISHED: &str = ".blikk-import";
 const PART: &str = "blikk-part-";
 const CHUNK: usize = 1024 * 1024;
+const LONGEST_NAME: usize = 255;
 const MOST_NAMES: usize = 10_000;
 
 type Hash = [u8; 32];
@@ -266,14 +267,22 @@ fn spots<'a>(files: &'a [Placing], folder: &'a Path) -> impl Iterator<Item = Spo
         .first()
         .and_then(|file| Path::new(&file.name).file_stem())
         .map_or_else(String::new, portable);
+    let extensions = files
+        .iter()
+        .filter_map(|file| Path::new(&file.name).extension())
+        .map(|extension| portable(extension).len() + 1);
+    let longest_stem = LONGEST_NAME.saturating_sub(extensions.max().unwrap_or_default());
     let in_folder = (1..=MOST_NAMES).map(move |number| {
-        let mut stem = OsString::from(&stem);
-        if number > 1 {
-            stem.push(format!(" ({number})"));
-        }
+        let suffix = if number > 1 {
+            format!(" ({number})")
+        } else {
+            String::new()
+        };
+        let end = stem.floor_char_boundary(longest_stem.saturating_sub(suffix.len()));
+        let stem = stem.get(..end).unwrap_or_default();
         Spot {
             folder: folder.to_owned(),
-            stem,
+            stem: format!("{stem}{suffix}").into(),
             twin: None,
         }
     });
