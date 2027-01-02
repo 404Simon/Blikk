@@ -270,12 +270,15 @@ impl Session {
             hub.change_import(self, |import| import.stage = Stage::Listing { found });
             unless(!self.is_watched.load(Ordering::Relaxed))
         })?;
+        let left_out = &listing.left_out;
         tracing::info!(
-            "{} has {} photos and videos, listed in {} ms, left out {:?}",
+            "{} has {} photos and videos, listed in {} ms, left out {} other files, {} unreadable, {} only in iCloud",
             self.source.name,
             listing.files.len(),
             started.elapsed().as_millis(),
-            listing.left_out
+            left_out.kinds.values().sum::<u64>(),
+            left_out.unreadable.len(),
+            left_out.only_in_icloud
         );
         hub.change_import(self, |import| import.left_out = listing.left_out);
         let shots = Shots::group(listing.files);

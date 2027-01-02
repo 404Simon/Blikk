@@ -67,16 +67,21 @@ fn import() -> Result<(), Box<dyn Error>> {
 }
 
 fn start() -> Result<(), Box<dyn Error>> {
-    let paths = Paths::find().inspect_err(|_| blikk_log::to_stderr())?;
+    let (paths, server) = claim().inspect_err(|_| blikk_log::to_stderr())?;
     blikk_log::to_file(&paths.service_log());
     tracing::info!("blikk {VERSION} starts");
-    serve(paths)?;
+    serve(paths, server)?;
     tracing::info!("blikk stops");
     Ok(())
 }
 
-fn serve(paths: Paths) -> Result<(), Box<dyn Error>> {
+fn claim() -> Result<(Paths, Server), Box<dyn Error>> {
+    let paths = Paths::find()?;
     let server = Server::bind(&paths)?;
+    Ok((paths, server))
+}
+
+fn serve(paths: Paths, server: Server) -> Result<(), Box<dyn Error>> {
     let (launcher, pending) = Launcher::new();
     let (finished, result) = bounded(1);
     thread::spawn(move || {

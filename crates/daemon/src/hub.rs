@@ -476,6 +476,9 @@ impl Hub {
         };
         let root = volumes::resolve(&place).ok_or(Error::Offline)?;
         let file = root.join(&files.path);
+        if !file.exists() {
+            return Err(Error::Gone);
+        }
         Ok(Opened {
             display: self.display(id, &files, &file)?,
             motion: self.motion(id, &files, &root, &file)?,

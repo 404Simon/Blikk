@@ -32,16 +32,15 @@ impl Rolling {
         })
     }
 
-    pub(crate) fn file(&self) -> io::Result<File> {
-        self.file.try_clone()
-    }
-
     #[expect(
         clippy::disallowed_methods,
         reason = "the log has its own folder outside every library"
     )]
     fn roll(&mut self) -> io::Result<()> {
-        fs::rename(&self.path, self.path.with_extension("old.log"))?;
+        match fs::rename(&self.path, self.path.with_extension("old.log")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
         self.file = append_to(&self.path)?;
         Ok(())
     }
@@ -96,6 +95,19 @@ mod tests {
         let lines: Vec<_> = older.lines().chain(newer.lines()).collect();
         assert!(lines.is_sorted(), "{lines:?}");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
+    }
+
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "this moves a log, not a photo")]
+    fn a_log_goes_on_after_its_file_was_removed() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("service.log");
+        let mut log = Rolling::with_limit(path.clone(), 10).unwrap();
+        writeln!(log, "more than the limit").unwrap();
+        fs::rename(&path, folder.path().join("away")).unwrap();
+
+        log.write_all(b"new\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
     }
 
     #[test]

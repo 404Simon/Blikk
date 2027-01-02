@@ -5,12 +5,12 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -602,4 +602,21 @@ fn kill_importer(bench: &Bench) {
         .status()
         .unwrap();
     assert!(killed.success());
+}
+
+#[test]
+fn a_full_disk_for_the_log_does_not_crash_a_helper() {
+    for role in ["import", "worker"] {
+        let mut helper = Command::new(env!("CARGO_BIN_EXE_blikk"))
+            .arg(role)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(File::options().write(true).open("/dev/full").unwrap())
+            .spawn()
+            .unwrap();
+        let mut orders = helper.stdin.take().unwrap();
+        orders.write_all(b"this is not an order").unwrap();
+        drop(orders);
+        assert_eq!(helper.wait().unwrap().code(), Some(1), "{role}");
+    }
 }

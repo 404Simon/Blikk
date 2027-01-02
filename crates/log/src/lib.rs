@@ -1,7 +1,8 @@
+mod limit;
 mod rolling;
 
 use std::env;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, PipeReader, PipeWriter, Read, Write};
 use std::panic;
 use std::path::Path;
 use std::process::Stdio;
@@ -12,14 +13,19 @@ use std::time::{Duration, Instant};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
+use limit::Limit;
 use rolling::Rolling;
 
 const DETAIL: &str = "BLIKK_LOG";
 const REPEAT_AFTER: Duration = Duration::from_hours(1);
 const USUAL_DETAIL: &str = "warn,blikk=info";
+const LONGEST_LINE: u64 = 16 * 1024;
 
 static LOG: OnceLock<Mutex<Rolling>> = OnceLock::new();
+static HELPERS: OnceLock<Option<PipeWriter>> = OnceLock::new();
 
 pub fn to_file(path: &Path) {
     if env::var_os(DETAIL).is_some() {
@@ -39,9 +45,31 @@ pub fn to_stderr() {
 }
 
 pub fn for_helpers() -> Stdio {
-    LOG.get()
-        .and_then(|log| lock(log).file().ok())
-        .map_or_else(Stdio::inherit, Stdio::from)
+    let Some(log) = LOG.get() else {
+        return Stdio::inherit();
+    };
+    HELPERS
+        .get_or_init(|| {
+            let (lines, helpers) = io::pipe().ok()?;
+            thread::spawn(move || gather(lines, &mut Shared(log)));
+            Some(helpers)
+        })
+        .as_ref()
+        .and_then(|helpers| helpers.try_clone().ok())
+        .map_or_else(Stdio::null, Stdio::from)
+}
+
+fn gather(lines: PipeReader, log: &mut impl Write) {
+    let mut lines = BufReader::new(lines);
+    let mut line = Vec::new();
+    while let Ok(1..) = lines
+        .by_ref()
+        .take(LONGEST_LINE)
+        .read_until(b'\n', &mut line)
+    {
+        drop(log.write_all(&line));
+        line.clear();
+    }
 }
 
 fn start(writer: impl for<'a> MakeWriter<'a> + Send + Sync + 'static) {
@@ -51,6 +79,9 @@ fn start(writer: impl for<'a> MakeWriter<'a> + Send + Sync + 'static) {
         .with_span_events(FmtSpan::CLOSE)
         .with_ansi(LOG.get().is_none() && io::stderr().is_terminal())
         .with_writer(writer)
+        .log_internal_errors(false)
+        .finish()
+        .with(env::var_os(DETAIL).is_none().then(Limit::default))
         .init();
     let usual = panic::take_hook();
     panic::set_hook(Box::new(move |crash| {
@@ -102,5 +133,33 @@ impl Repeated {
             tracing::warn!("{message}");
             self.0 = Some((message, Instant::now()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_of_helpers_are_gathered_even_when_the_log_fails() {
+        struct Failing(Vec<String>);
+
+        impl Write for Failing {
+            fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+                self.0.push(String::from_utf8_lossy(line).into_owned());
+                Err(io::ErrorKind::StorageFull.into())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (lines, mut helper) = io::pipe().unwrap();
+        helper.write_all(b"one\ntwo\n").unwrap();
+        drop(helper);
+        let mut log = Failing(Vec::new());
+        gather(lines, &mut log);
+        assert_eq!(log.0, ["one\n", "two\n"]);
     }
 }

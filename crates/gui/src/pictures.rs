@@ -125,7 +125,12 @@ impl Pictures {
     pub(crate) fn has_arrivals(&self) -> bool {
         let mut arriving = self.arriving.borrow_mut();
         let waiting = arriving.len();
-        arriving.retain(is_loading);
+        arriving.retain(|image| {
+            if let Some(error) = image.error() {
+                tracing::warn!("could not show a photo: {error}");
+            }
+            is_loading(image)
+        });
         arriving.len() != waiting
     }
 }
