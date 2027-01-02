@@ -17,7 +17,7 @@ use blikk_library::class::{Class, kind};
 use blikk_library::scan::is_hidden;
 use plist::Dictionary;
 
-use crate::excerpt::{Excerpt, FIRST_SECONDS};
+use crate::excerpt::Excerpt;
 use crate::phone::is_name;
 use crate::source::{
     Error, Extent, Listing, Moment, Obstacle, Result, Source, SourceFile, size, whole,
@@ -244,7 +244,7 @@ impl Source for Iphone {
             }
             Extent::Enough if is_video => self.with(file, |phone, opened| {
                 let files = phone.files()?;
-                Excerpt::of_video(file.bytes, FIRST_SECONDS, |offset, length| {
+                Excerpt::of_first_seconds(file.bytes, |offset, length| {
                     read_part(files, opened, offset, length)
                 })
             }),

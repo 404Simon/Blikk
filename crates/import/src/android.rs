@@ -24,7 +24,7 @@ use mtp_rs::mtp::{
 
 #[cfg(feature = "emulator")]
 use crate::emulator;
-use crate::excerpt::{Excerpt, FIRST_PICTURE, FIRST_SECONDS};
+use crate::excerpt::Excerpt;
 use crate::phone::{Connected, OnChange, is_name};
 use crate::process::Address;
 use crate::source::{
@@ -457,9 +457,9 @@ impl Source for Android {
             })
         };
         match extent {
-            Extent::Beginning if is_video => Excerpt::of_video(file.bytes, FIRST_PICTURE, read),
+            Extent::Beginning if is_video => Excerpt::of_first_frame(file.bytes, read),
             Extent::Beginning => read(0, file.bytes.min(LARGEST_HEADER)).map(Excerpt::whole),
-            Extent::Enough if is_video => Excerpt::of_video(file.bytes, FIRST_SECONDS, read),
+            Extent::Enough if is_video => Excerpt::of_first_seconds(file.bytes, read),
             Extent::Enough => whole(self, file),
             Extent::Part { at, length } => {
                 read(at, length).map(|content| Excerpt::part(file.bytes, at, content))

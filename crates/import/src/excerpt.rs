@@ -3,13 +3,13 @@ use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
+use crate::film;
 use crate::source::{Error, Result, size};
 
-pub(crate) const FIRST_PICTURE: u64 = 6 * 1024 * 1024;
-pub(crate) const FIRST_SECONDS: u64 = 16 * 1024 * 1024;
+const FIRST_PICTURE: u64 = 6 * 1024 * 1024;
+const FIRST_SECONDS: u64 = 16 * 1024 * 1024;
 const LARGEST_INDEX: u64 = 64 * 1024 * 1024;
 const MOST_BOXES: usize = 16;
-const HEADER: u64 = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Excerpt {
@@ -39,34 +39,26 @@ impl Excerpt {
         }
     }
 
-    pub(crate) fn of_video(
+    pub(crate) fn of_first_frame(
         bytes: u64,
-        beginning: u64,
         mut read: impl FnMut(u64, u64) -> Result<Vec<u8>>,
     ) -> Result<Self> {
-        let mut take = |at, length| read(at, length).map(|content| Part { at, content });
-        let mut parts = vec![take(0, bytes.min(beginning))?];
-        let mut at = 0;
-        for _ in 0..MOST_BOXES {
-            let header = take(at, HEADER.min(bytes - at))?;
-            let Some((kind, length)) = measure(&header.content, bytes - at) else {
-                break;
-            };
-            let Some(end) = at.checked_add(length).filter(|end| *end <= bytes) else {
-                break;
-            };
-            parts.push(header);
-            if kind == *b"moov" {
-                if end > beginning {
-                    if length > LARGEST_INDEX {
-                        return Err(Error::Unreadable("its index is too large".to_owned()));
-                    }
-                    parts.push(take(at, length)?);
-                }
-                break;
-            }
-            at = end;
-        }
+        let mut parts = find_index(bytes, &mut read)?;
+        let index = parts.last().map(|index| index.content.as_slice());
+        let frame = index
+            .and_then(film::first_frame)
+            .filter(|(at, length)| at.checked_add(*length).is_some_and(|end| end <= bytes));
+        let (at, length) = frame.unwrap_or_else(|| (0, bytes.min(FIRST_PICTURE)));
+        parts.push(take(&mut read, at, length)?);
+        Ok(Self { bytes, parts })
+    }
+
+    pub(crate) fn of_first_seconds(
+        bytes: u64,
+        mut read: impl FnMut(u64, u64) -> Result<Vec<u8>>,
+    ) -> Result<Self> {
+        let mut parts = find_index(bytes, &mut read)?;
+        parts.push(take(&mut read, 0, bytes.min(FIRST_SECONDS))?);
         Ok(Self { bytes, parts })
     }
 
@@ -83,15 +75,32 @@ impl Excerpt {
     }
 }
 
-fn measure(header: &[u8], left: u64) -> Option<([u8; 4], u64)> {
-    let (short, rest) = header.split_first_chunk()?;
-    let (kind, rest) = rest.split_first_chunk()?;
-    let (length, smallest) = match u32::from_be_bytes(*short) {
-        0 => (left, 8),
-        1 => (u64::from_be_bytes(*rest.first_chunk()?), HEADER),
-        length => (length.into(), 8),
-    };
-    (length >= smallest).then_some((*kind, length))
+fn take(read: &mut impl FnMut(u64, u64) -> Result<Vec<u8>>, at: u64, length: u64) -> Result<Part> {
+    read(at, length).map(|content| Part { at, content })
+}
+
+fn find_index(bytes: u64, read: &mut impl FnMut(u64, u64) -> Result<Vec<u8>>) -> Result<Vec<Part>> {
+    let mut parts = Vec::new();
+    let mut at = 0;
+    for _ in 0..MOST_BOXES {
+        let header = take(read, at, film::HEADER.min(bytes - at))?;
+        let Some((kind, length)) = film::measure(&header.content, bytes - at) else {
+            break;
+        };
+        let Some(end) = at.checked_add(length).filter(|end| *end <= bytes) else {
+            break;
+        };
+        parts.push(header);
+        if kind == *b"moov" {
+            if length > LARGEST_INDEX {
+                return Err(Error::Unreadable("its index is too large".to_owned()));
+            }
+            parts.push(take(read, at, length)?);
+            break;
+        }
+        at = end;
+    }
+    Ok(parts)
 }
 
 #[cfg(test)]
@@ -109,9 +118,18 @@ mod tests {
         [&length.to_be_bytes(), kind.as_slice(), content].concat()
     }
 
+    type Reading<'a> = &'a mut dyn FnMut(u64, u64) -> Result<Vec<u8>>;
+
     fn shorten(film: &[u8]) -> (Vec<u8>, u64) {
+        shorten_with(film, |bytes, read| Excerpt::of_first_seconds(bytes, read))
+    }
+
+    fn shorten_with(
+        film: &[u8],
+        make: impl FnOnce(u64, Reading<'_>) -> Result<Excerpt>,
+    ) -> (Vec<u8>, u64) {
         let mut taken = 0;
-        let excerpt = Excerpt::of_video(size(film), FIRST_SECONDS, |at, length| {
+        let excerpt = make(size(film), &mut |at, length| {
             taken += length;
             let at = usize::try_from(at).unwrap();
             Ok(film[at..at + usize::try_from(length).unwrap()].to_vec())
@@ -138,6 +156,76 @@ mod tests {
         assert!(taken < size(&film) / 2);
     }
 
+    fn index(track: &[u8], sizes: &[u8], offsets: Vec<u8>) -> Vec<u8> {
+        let table = part(*b"stbl", &[part(*b"stsz", sizes), offsets].concat());
+        let media = part(
+            *b"minf",
+            &[part(*track.first_chunk().unwrap(), &[0; 12]), table].concat(),
+        );
+        part(*b"trak", &part(*b"mdia", &media))
+    }
+
+    fn numbers(numbers: &[u32]) -> Vec<u8> {
+        numbers
+            .iter()
+            .flat_map(|number| number.to_be_bytes())
+            .collect()
+    }
+
+    fn filmed(video: Vec<u8>) -> Vec<u8> {
+        let sound = index(
+            b"smhd",
+            &numbers(&[0, 0, 1, 9]),
+            part(*b"stco", &numbers(&[0, 1, 50])),
+        );
+        [
+            part(*b"ftyp", b"isom"),
+            part(*b"mdat", &vec![7; LARGE]),
+            part(*b"moov", &[sound, video].concat()),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn only_the_first_frame_of_a_video_is_taken() {
+        let long = [numbers(&[0, 1, 0]), numbers(&[30_000_000])].concat();
+        for (sizes, offsets, start) in [
+            (
+                [0, 0, 2, 900_000, 5],
+                part(*b"stco", &numbers(&[0, 1, 5000])),
+                5000,
+            ),
+            ([0, 900_000, 2, 0, 0], part(*b"co64", &long), 30_000_000),
+        ] {
+            let film = filmed(index(b"vmhd", &numbers(&sizes), offsets));
+            let (content, taken) =
+                shorten_with(&film, |bytes, read| Excerpt::of_first_frame(bytes, read));
+
+            assert_eq!(content.len(), film.len());
+            assert!(content[start..start + 900_000] == film[start..start + 900_000]);
+            assert!(taken < 1_000_000, "{taken}");
+        }
+    }
+
+    #[test]
+    fn the_beginning_is_taken_when_the_first_frame_is_unknown() {
+        let beyond = part(*b"stco", &numbers(&[0, 1, u32::MAX]));
+        for video in [
+            Vec::new(),
+            index(
+                b"vmhd",
+                &numbers(&[0, 0, 0]),
+                part(*b"stco", &numbers(&[0, 1, 50])),
+            ),
+            index(b"vmhd", &numbers(&[0, 0, 1, 900]), beyond),
+        ] {
+            let film = filmed(video);
+            let (content, _) =
+                shorten_with(&film, |bytes, read| Excerpt::of_first_frame(bytes, read));
+            assert!(content[..6 * 1024 * 1024] == film[..6 * 1024 * 1024]);
+        }
+    }
+
     #[test]
     fn a_video_of_more_than_four_gigabytes_has_a_long_header() {
         let frames = [
@@ -162,19 +250,17 @@ mod tests {
         assert!(shorten(&film).0.ends_with(&index));
     }
 
-    #[test]
-    fn a_long_header_is_at_least_as_long_as_itself() {
-        let header =
-            |length: u64| [&[0, 0, 0, 1], b"mdat".as_slice(), &length.to_be_bytes()].concat();
-
-        assert_eq!(measure(&header(15), 100), None);
-        assert_eq!(measure(&header(16), 100), Some((*b"mdat", 16)));
-    }
-
     proptest! {
         #[test]
         fn a_small_video_is_taken_as_it_is(film in prop::collection::vec(any::<u8>(), 0..200)) {
             prop_assert_eq!(shorten(&film).0, film);
+        }
+
+        #[test]
+        fn any_index_is_safe_to_read(bytes in prop::collection::vec(any::<u8>(), 0..80)) {
+            let kinds = [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsz"];
+            let nested = kinds.iter().rev().fold(bytes, |inner, kind| part(**kind, &inner));
+            film::first_frame(&nested);
         }
     }
 }

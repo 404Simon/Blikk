@@ -4,6 +4,7 @@ pub mod drive;
 #[cfg(any(test, feature = "emulator"))]
 pub mod emulator;
 pub mod excerpt;
+mod film;
 pub mod iphone;
 pub mod phone;
 pub mod process;
