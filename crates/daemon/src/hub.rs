@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use blikk_core::import::{BadFolder, Device, Import, Shot, Source};
 use blikk_core::item::{
-    Album, Drive, Inspection, ItemId, Library, LibraryId, Place, Presence, Progress,
+    Album, Drive, Inspection, ItemId, Library, LibraryId, Place, Presence, Progress, Thumbnail,
 };
 use blikk_core::paths::Paths;
 use blikk_core::problem::Problem;
@@ -35,6 +35,8 @@ const QUEUED_FRAMES: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
+    #[error("{}: a plug-in for this video is not installed", .0.display())]
+    MissingCodec(PathBuf),
     #[error(transparent)]
     Store(#[from] store::Error),
     #[error(transparent)]
@@ -79,6 +81,7 @@ impl Error {
             Self::Overlaps(library) => Problem::FolderInLibrary {
                 library: library.clone(),
             },
+            Self::MissingCodec(_) => Problem::MissingCodec,
             Self::OwnFolder => Problem::OwnFolder,
             Self::NoName => Problem::NoName,
             Self::Gone => Problem::PhotoGone,
@@ -136,7 +139,8 @@ impl Hub {
         drives: Option<Drives>,
         launcher: Launcher,
     ) -> Result<Self, Error> {
-        let store = Store::open(&paths.index())?;
+        let mut store = Store::open(&paths.index())?;
+        store.retry_missing_codecs()?;
         let state = State {
             timeline: Timeline::new(store.items()?),
             libraries: store.libraries()?.into_iter().map(library).collect(),
@@ -425,7 +429,7 @@ impl Hub {
         self.change_items(|store| store.inspected(results))
     }
 
-    pub(crate) fn drawn(&self, results: &[(Job, bool)]) -> Result<(), Error> {
+    pub(crate) fn drawn(&self, results: &[(Job, Thumbnail)]) -> Result<(), Error> {
         self.change_items(|store| store.drawn(results))
     }
 
@@ -556,6 +560,7 @@ impl Hub {
         let file = task.file().to_owned();
         match self.pool.run(task) {
             Outcome::Written | Outcome::Inspected(_) => Ok(()),
+            Outcome::MissingCodec => Err(Error::MissingCodec(file)),
             Outcome::Failed(reason) => {
                 Err(Error::Unreadable(format!("{}: {reason}", file.display())))
             }

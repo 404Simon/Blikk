@@ -16,6 +16,7 @@ use crate::scope::Scopes;
 
 const LONGEST_LIVE_PHOTO: i64 = 5_000;
 const FAILED: i64 = -1;
+const MISSING_CODEC: i64 = -2;
 const ITEM: &str = "SELECT id, library, taken, width, height, class, milliseconds, thumbnail,
     motion IS NOT NULL OR EXISTS (SELECT 1 FROM files AS clip WHERE clip.leader = files.id AND clip.class = 2)
     FROM files WHERE leader IS NULL AND inspected = 1";
@@ -287,22 +288,24 @@ impl Store {
         finish(transaction, &groups, before)
     }
 
-    pub fn drawn(&mut self, results: &[(Job, bool)]) -> Result<Change> {
+    pub fn drawn(&mut self, results: &[(Job, Thumbnail)]) -> Result<Change> {
         let transaction = self.connection.transaction()?;
         let mut groups = BTreeSet::new();
         for (job, _) in results {
             groups.extend(group_of(&transaction, job.id)?);
         }
         let before = visible(&transaction, &groups)?;
-        for (job, is_drawn) in results {
-            let thumbnail = if *is_drawn {
-                i64::from(version(&job.stamp))
-            } else {
-                FAILED
+        for (job, thumbnail) in results {
+            let thumbnail = match thumbnail {
+                Thumbnail::Pending => None,
+                Thumbnail::Ready { version } => Some(i64::from(*version)),
+                Thumbnail::Failed => Some(FAILED),
+                Thumbnail::MissingCodec => Some(MISSING_CODEC),
             };
             transaction
                 .prepare_cached(
-                    "UPDATE files SET thumbnail = ?4 WHERE id = ?1 AND bytes = ?2 AND modified = ?3",
+                    "UPDATE files SET thumbnail = ?4, inspected = ?4 < 0 OR width IS NOT NULL
+                     WHERE id = ?1 AND bytes = ?2 AND modified = ?3",
                 )?
                 .execute(params![
                     job.id.0,
@@ -312,6 +315,14 @@ impl Store {
                 ])?;
         }
         finish(transaction, &groups, before)
+    }
+
+    pub fn retry_missing_codecs(&mut self) -> Result<()> {
+        self.connection.execute(
+            "UPDATE files SET thumbnail = NULL WHERE thumbnail = ?1",
+            [MISSING_CODEC],
+        )?;
+        Ok(())
     }
 
     pub fn versions(&self) -> Result<HashMap<ItemId, u32>> {
@@ -326,11 +337,10 @@ impl Store {
 
     pub fn thumbnails(&self, library: LibraryId) -> Result<Vec<(ItemId, u32)>> {
         let mut query = self.connection.prepare_cached(
-            "SELECT id, thumbnail FROM files WHERE library = ?1 AND thumbnail <> ?2",
+            "SELECT id, thumbnail FROM files WHERE library = ?1 AND thumbnail >= 0",
         )?;
-        let thumbnails = query.query_map(params![library.0, FAILED], |row| {
-            Ok((ItemId(row.get(0)?), row.get(1)?))
-        })?;
+        let thumbnails =
+            query.query_map([library.0], |row| Ok((ItemId(row.get(0)?), row.get(1)?)))?;
         Ok(thumbnails.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -568,6 +578,7 @@ fn item(row: &Row) -> rusqlite::Result<Item> {
     };
     let thumbnail = match row.get::<_, Option<i64>>(7)? {
         None => Thumbnail::Pending,
+        Some(MISSING_CODEC) => Thumbnail::MissingCodec,
         Some(version) => {
             u32::try_from(version).map_or(Thumbnail::Failed, |version| Thumbnail::Ready { version })
         }

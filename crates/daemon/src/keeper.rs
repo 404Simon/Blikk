@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use blikk_core::item::{Inspection, LocalTime, Place, Presence, Progress};
+use blikk_core::item::{Inspection, LocalTime, Place, Presence, Progress, Thumbnail};
 use blikk_library::reconcile::reconcile;
 use blikk_library::scan::{is_hidden, scan};
 use blikk_library::scope::Scopes;
@@ -343,7 +343,7 @@ impl Keeper {
             .map(|(job, outcome)| {
                 let inspection = match outcome {
                     Outcome::Inspected(inspection) => inspection,
-                    Outcome::Written | Outcome::Failed(_) => Inspection {
+                    Outcome::Written | Outcome::Failed(_) | Outcome::MissingCodec => Inspection {
                         taken: LocalTime(job.stamp.modified / NANOSECONDS),
                         size: None,
                         milliseconds: None,
@@ -368,11 +368,12 @@ impl Keeper {
             return Ok(());
         }
         let mut failures = jobs.iter().zip(&outcomes).filter_map(|(job, outcome)| {
-            if let Outcome::Failed(reason) = outcome {
-                Some((&job.path, reason))
-            } else {
-                None
-            }
+            let reason = match outcome {
+                Outcome::Failed(reason) => reason,
+                Outcome::MissingCodec => "a plug-in for it is not installed",
+                Outcome::Written | Outcome::Inspected(_) => return None,
+            };
+            Some((&job.path, reason))
         });
         if let Some((path, reason)) = failures.next() {
             let more = failures.count();
@@ -384,7 +385,16 @@ impl Keeper {
         let results: Vec<_> = jobs
             .into_iter()
             .zip(outcomes)
-            .map(|(job, outcome)| (job, matches!(outcome, Outcome::Written)))
+            .map(|(job, outcome)| {
+                let thumbnail = match outcome {
+                    Outcome::Written => Thumbnail::Ready {
+                        version: version(&job.stamp),
+                    },
+                    Outcome::MissingCodec => Thumbnail::MissingCodec,
+                    Outcome::Failed(_) | Outcome::Inspected(_) => Thumbnail::Failed,
+                };
+                (job, thumbnail)
+            })
             .collect();
         self.hub.drawn(&results)
     }

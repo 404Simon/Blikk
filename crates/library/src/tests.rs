@@ -12,10 +12,12 @@ use crate::imports::{Copied, Import, Original};
 use crate::reconcile::{Plan, reconcile};
 use crate::scan::scan;
 use crate::scope::Scopes;
-use crate::store::Store;
+use crate::store::{Job, Store};
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::{AlbumChoice, Device};
-use blikk_core::item::{Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Size};
+use blikk_core::item::{
+    Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Size, Thumbnail,
+};
 use blikk_core::scanned::Scanned;
 use blikk_core::timeline::Timeline;
 use proptest::prelude::*;
@@ -520,4 +522,42 @@ fn every_device_keeps_its_own_folders() {
         bench.store.scanned(&two).unwrap(),
         Some(Scanned::everything())
     );
+}
+
+#[test]
+fn a_video_is_read_again_once_its_codec_is_there() {
+    let mut bench = Bench::new();
+    bench.write("a.mov", "film");
+    bench.scan();
+    let unread = |job: &Job| Inspection {
+        taken: LocalTime(job.stamp.modified),
+        size: None,
+        milliseconds: None,
+        motion: None,
+        fingerprint: None,
+    };
+    let draw = |bench: &mut Bench, thumbnail| {
+        let job = bench.store.to_draw(bench.library, 1).unwrap().remove(0);
+        let change = bench.store.drawn(&[(job, thumbnail)]).unwrap();
+        bench.timeline.apply(change);
+    };
+    let job = bench.store.to_inspect(bench.library, 1).unwrap().remove(0);
+    let change = bench
+        .store
+        .inspected(&[(job.clone(), unread(&job))])
+        .unwrap();
+    bench.timeline.apply(change);
+    draw(&mut bench, Thumbnail::MissingCodec);
+    assert_eq!(bench.only().thumbnail, Thumbnail::MissingCodec);
+    assert_eq!(bench.store.unfinished(bench.library).unwrap(), 0);
+
+    bench.store.retry_missing_codecs().unwrap();
+    bench.reopen();
+    assert_eq!(bench.only().thumbnail, Thumbnail::Pending);
+    draw(&mut bench, Thumbnail::Ready { version: 7 });
+    bench.inspect(1);
+
+    assert_eq!(bench.only().kind, Kind::Video { milliseconds: 3000 });
+    assert_eq!(bench.only().thumbnail, Thumbnail::Ready { version: 7 });
+    assert_eq!(bench.store.unfinished(bench.library).unwrap(), 0);
 }

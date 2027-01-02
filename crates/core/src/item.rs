@@ -27,6 +27,7 @@ pub enum Thumbnail {
     Pending,
     Ready { version: u32 },
     Failed,
+    MissingCodec,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

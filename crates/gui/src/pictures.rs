@@ -52,7 +52,7 @@ impl Pictures {
     pub(crate) fn thumbnail(&self, item: &Item, height: f32) -> Picture {
         let version = match item.thumbnail {
             Thumbnail::Pending => return Picture::Pending,
-            Thumbnail::Failed => return Picture::Failed,
+            Thumbnail::Failed | Thumbnail::MissingCodec => return Picture::Failed,
             Thumbnail::Ready { version } => version,
         };
         let edge = edge(height);

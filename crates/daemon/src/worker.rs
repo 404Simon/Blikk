@@ -54,6 +54,17 @@ pub(crate) enum Outcome {
     Inspected(Inspection),
     Written,
     Failed(String),
+    MissingCodec,
+}
+
+impl From<blikk_media::Error> for Outcome {
+    fn from(error: blikk_media::Error) -> Self {
+        if matches!(error, blikk_media::Error::MissingCodec) {
+            Self::MissingCodec
+        } else {
+            Self::Failed(error.to_string())
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +117,6 @@ fn perform(task: Task) -> Outcome {
     };
     match written {
         Ok(()) => Outcome::Written,
-        Err(error) => Outcome::Failed(error.to_string()),
+        Err(error) => error.into(),
     }
 }

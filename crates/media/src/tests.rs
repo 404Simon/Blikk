@@ -273,6 +273,24 @@ fn a_video_has_a_length_a_size_and_a_poster() {
 }
 
 #[test]
+fn a_video_without_a_decoder_says_so() {
+    let folder = Folder::new();
+    let path = folder.video("a.mov", "qtmux");
+    let mut film = std::fs::read(&path).unwrap();
+    let codec = film.windows(4).rposition(|bytes| bytes == b"jpeg").unwrap();
+    film[codec..codec + 4].copy_from_slice(b"zzzz");
+    let path = folder.write("b.mov", &film);
+
+    let drawn = draw_thumbnail(&path, &folder.0.path().join("b.jpg"));
+    assert!(
+        matches!(drawn, Err(crate::Error::MissingCodec)),
+        "{drawn:?}"
+    );
+    let inspection = inspect(&path).unwrap();
+    assert!(inspection.fingerprint.is_some() && inspection.size.is_none());
+}
+
+#[test]
 fn a_video_is_dated_by_when_it_was_filmed() {
     const SECONDS_FROM_1904_TO_1970: u32 = 2_082_844_800;
     let folder = Folder::new();

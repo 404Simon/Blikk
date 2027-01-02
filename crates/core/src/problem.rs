@@ -8,6 +8,7 @@ pub enum Problem {
     Untrusted,
     Unresponsive,
     Unreadable,
+    MissingCodec,
     Changed,
     Damaged,
     Raced,

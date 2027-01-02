@@ -40,6 +40,8 @@ pub enum Error {
     Heif(#[from] libheif_rs::HeifError),
     #[error("{0}")]
     Video(String),
+    #[error("a plug-in for this video is not installed")]
+    MissingCodec,
     #[error("the file has no picture that Blikk can show")]
     NoPicture,
 }

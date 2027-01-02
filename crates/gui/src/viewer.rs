@@ -3,7 +3,7 @@ use std::mem;
 use std::path::Path;
 use std::time::Duration;
 
-use blikk_core::item::{Item, ItemId, Kind, Size};
+use blikk_core::item::{Item, ItemId, Kind, Size, Thumbnail};
 use blikk_core::problem::Problem;
 use blikk_core::protocol::{Opened, Request, Response};
 use rune::{
@@ -406,7 +406,12 @@ pub(crate) fn view(s: &State, viewer: &Viewer, width: f32, height: f32) -> El {
     root.child(stage).children(controls).children(info)
 }
 
-fn failure(s: &State, viewer: &Viewer, opened: Option<&Result<Opened, Problem>>) -> Option<String> {
+fn failure(
+    s: &State,
+    viewer: &Viewer,
+    item: &Item,
+    opened: Option<&Result<Opened, Problem>>,
+) -> Option<String> {
     let opened = match opened? {
         Ok(opened) => opened,
         Err(error) => return Some(words(error)),
@@ -414,7 +419,11 @@ fn failure(s: &State, viewer: &Viewer, opened: Option<&Result<Opened, Problem>>)
     if let Some(clip) = &viewer.clip
         && let PlayerState::Failed(_) = clip.player.state()
     {
-        return Some(say!("problem.video").to_owned());
+        return Some(if item.thumbnail == Thumbnail::MissingCodec {
+            words(&Problem::MissingCodec)
+        } else {
+            say!("problem.video").to_owned()
+        });
     }
     let is_unreadable = s.pictures.as_ref()?.is_unreadable(&opened.display);
     is_unreadable.then(|| words(&Problem::Unreadable))
@@ -516,7 +525,7 @@ fn stage(
                 .live_offset(&viewer.offset)
                 .children(layers),
         )
-        .children(failure(s, viewer, opened).map(|error| problem(&error)))
+        .children(failure(s, viewer, item, opened).map(|error| problem(&error)))
 }
 
 fn problem(message: &str) -> El {

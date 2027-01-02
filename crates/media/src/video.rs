@@ -4,7 +4,8 @@ use blikk_core::item::{LocalTime, Size};
 use gstreamer::prelude::*;
 use gstreamer::tags::DateTime;
 use gstreamer::{
-    Caps, ClockTime, ElementFactory, MessageType, MessageView, Pipeline, SeekFlags, State,
+    Caps, ClockTime, CoreError, ElementFactory, MessageType, MessageView, Pipeline, SeekFlags,
+    State,
 };
 use gstreamer_app::AppSink;
 use image::RgbImage;
@@ -29,7 +30,10 @@ pub(crate) fn inspect(path: &Path) -> Result<Known> {
 }
 
 pub(crate) fn poster(path: &Path) -> Result<RgbImage> {
-    early_frame(path).or_else(|_unreadable| Player::open(path)?.frame())
+    match early_frame(path) {
+        Err(error) if !matches!(error, Error::MissingCodec) => Player::open(path)?.frame(),
+        frame => frame,
+    }
 }
 
 fn early_frame(path: &Path) -> Result<RgbImage> {
@@ -83,7 +87,7 @@ impl Player {
             if !entrance.is_linked()
                 && let Err(error) = pad.link(&entrance)
             {
-                gstreamer::element_error!(source, gstreamer::CoreError::Negotiation, ("{error}"));
+                gstreamer::element_error!(source, CoreError::Negotiation, ("{error}"));
             }
         });
         let mut player = Self {
@@ -116,6 +120,9 @@ impl Player {
                 .timed_pop_filtered(TIMEOUT, &kinds)
                 .ok_or_else(|| Error::Video("the video took too long to open".to_owned()))?;
             match message.view() {
+                MessageView::Error(error) if error.error().matches(CoreError::MissingPlugin) => {
+                    return Err(Error::MissingCodec);
+                }
                 MessageView::Error(error) => return Err(Error::Video(error.error().to_string())),
                 MessageView::Tag(tag) => {
                     if let Some(taken) = tag.tags().get::<DateTime>() {

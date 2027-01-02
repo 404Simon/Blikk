@@ -182,6 +182,7 @@
   "problem.library_empty": "The folder of this library is empty, connect the drive its photos are on",
   "problem.library_offline": "Connect the drive of this library first",
   "problem.library_on_device": "The library is on this drive too, choose another library",
+  "problem.missing_codec": "Some videos need the GStreamer plug-in “libav”, install it and restart the computer",
   "problem.missing_space": "The library has no space for this, {{size}} are missing",
   "problem.no_import": "The import was closed",
   "problem.no_name": "Give it a name first",

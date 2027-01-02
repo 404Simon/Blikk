@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use blikk_core::import::{Device, Import, Shot, ShotId, ShotState, Source, Stage};
 use blikk_core::item::{Library, LibraryId, Place, Presence};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Request, Response};
 use rune::Tx;
 
@@ -36,6 +37,7 @@ pub(crate) struct Importing {
 #[derive(Default)]
 struct Previews {
     asked: usize,
+    has_told: bool,
     known: HashMap<ShotId, Preview>,
 }
 
@@ -288,18 +290,23 @@ impl State {
             previews.asked += 1;
             previews.known.insert(shot, Preview::Asked);
             let listing = self.importing.listing;
-            self.link.send(Request::Preview(shot), move |s, answer, _| {
-                if s.importing.listing != listing {
-                    return;
-                }
-                let previews = s.importing.previews.get_mut();
-                previews.asked -= 1;
-                let preview = match answer {
-                    Ok(Response::Previewed(path)) => Preview::Drawn(path),
-                    Ok(_) | Err(_) => Preview::Failed,
-                };
-                previews.known.insert(shot, preview);
-            });
+            self.link
+                .send(Request::Preview(shot), move |s, answer, tx| {
+                    if s.importing.listing != listing {
+                        return;
+                    }
+                    let previews = s.importing.previews.get_mut();
+                    previews.asked -= 1;
+                    let is_missing = answer == Err(Problem::MissingCodec);
+                    let preview = match answer {
+                        Ok(Response::Previewed(path)) => Preview::Drawn(path),
+                        Ok(_) | Err(_) => Preview::Failed,
+                    };
+                    previews.known.insert(shot, preview);
+                    if is_missing && !mem::replace(&mut previews.has_told, true) {
+                        s.toast(words(&Problem::MissingCodec), tx);
+                    }
+                });
         }
         Picture::Pending
     }

@@ -18,6 +18,7 @@ pub(crate) fn words(problem: &Problem) -> String {
         Problem::Untrusted => say!("problem.untrusted"),
         Problem::Unresponsive => say!("problem.unresponsive"),
         Problem::Unreadable => say!("problem.unreadable"),
+        Problem::MissingCodec => say!("problem.missing_codec"),
         Problem::Changed => say!("problem.changed"),
         Problem::Damaged => say!("problem.damaged"),
         Problem::Raced => say!("problem.raced"),

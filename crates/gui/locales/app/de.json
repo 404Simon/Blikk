@@ -182,6 +182,7 @@
   "problem.library_empty": "Der Ordner dieser Bibliothek ist leer, schließe das Laufwerk mit den Fotos an",
   "problem.library_offline": "Schließe zuerst das Laufwerk dieser Bibliothek an",
   "problem.library_on_device": "Die Bibliothek ist auch auf diesem Laufwerk, wähle eine andere",
+  "problem.missing_codec": "Manche Videos brauchen das GStreamer-Plug-in „libav“, installiere es und starte den Computer neu",
   "problem.missing_space": "In der Bibliothek ist dafür kein Platz, es fehlen {{size}}",
   "problem.no_import": "Der Import wurde geschlossen",
   "problem.no_name": "Gib zuerst einen Namen ein",

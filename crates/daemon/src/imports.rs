@@ -482,7 +482,7 @@ fn taken(hub: &Hub, files: &[SourceFile], fetched: &[PathBuf]) -> LocalTime {
         .map(|lead| hub.pool.run(Task::Inspect(lead.clone())));
     match outcome {
         Some(Outcome::Inspected(inspection)) => inspection.taken,
-        Some(Outcome::Written | Outcome::Failed(_)) | None => files
+        Some(Outcome::Written | Outcome::Failed(_) | Outcome::MissingCodec) | None => files
             .first()
             .and_then(SourceFile::time)
             .map_or(LocalTime(0), blikk_media::local_time),

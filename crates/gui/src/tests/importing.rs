@@ -1047,3 +1047,18 @@ fn folders_are_chosen_between_copies_and_not_on_an_iphone() {
     bench.tell(Event::Import(Some(iphone)));
     assert!(!bench.has("folders-open"));
 }
+
+#[test]
+fn a_missing_codec_is_named_once() {
+    let mut bench = open_at(USUAL);
+    bench.tell(Event::Shots(shots()));
+    bench.tell(Event::Import(Some(import(Stage::Ready))));
+    assert!(matches!(bench.request(), Request::Preview(_)));
+    bench.answer(Err(Problem::MissingCodec));
+    assert!(bench.shows("“libav”"));
+
+    bench.rt.state.toast = None;
+    assert!(matches!(bench.request(), Request::Preview(_)));
+    bench.answer(Err(Problem::MissingCodec));
+    assert!(!bench.shows("“libav”"));
+}
