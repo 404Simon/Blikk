@@ -19,6 +19,8 @@ const INDENT: f32 = 28.0;
 const CHOICES: f32 = 200.0;
 
 pub(crate) struct ImportForm {
+    id: u64,
+    choice: u64,
     shots: Vec<ShotId>,
     first: LocalTime,
     library: LibraryId,
@@ -58,8 +60,8 @@ fn form(s: &mut State) -> Option<&mut ImportForm> {
     }
 }
 
-fn form_into(s: &mut State, library: LibraryId) -> Option<&mut ImportForm> {
-    form(s).filter(|form| form.library == library)
+fn form_choosing(s: &mut State, choice: u64) -> Option<&mut ImportForm> {
+    form(s).filter(|form| form.choice == choice)
 }
 
 pub(crate) fn open(s: &mut State, tx: &mut Tx) {
@@ -75,7 +77,10 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
     let Some(first) = first else {
         return;
     };
+    let id = s.importing.next_choice();
     s.dialog = Some(Dialog::Import(Box::new(ImportForm {
+        id,
+        choice: id,
         shots,
         first,
         library,
@@ -86,9 +91,15 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
     tx.focus_when_shown("confirm", false);
 }
 
-fn pick_folder(s: &State, library: LibraryId) {
+fn pick_folder(s: &mut State) {
+    let choice = s.importing.next_choice();
+    let Some(form) = form(s) else {
+        return;
+    };
+    form.choice = choice;
+    let (id, library) = (form.id, form.library);
     s.ask(Request::Locate(library), move |s, response, tx| {
-        let (Response::Located(root), Some(form)) = (response, form_into(s, library)) else {
+        let (Response::Located(root), Some(form)) = (response, form_choosing(s, choice)) else {
             return;
         };
         let chosen = form.folder.as_ref().map(|folder| root.join(folder.path()));
@@ -98,17 +109,23 @@ fn pick_folder(s: &State, library: LibraryId) {
             ..FileDialogOptions::default()
         };
         tx.open_folder(options, move |s: &mut State, answer, tx| match answer {
-            Ok(Some(folder)) => choose_folder(s, library, folder),
+            Ok(Some(folder)) => choose_folder(s, id, folder),
             Ok(None) => {}
             Err(error) => s.toast(error.to_string(), tx),
         });
     });
 }
 
-fn choose_folder(s: &State, library: LibraryId, folder: PathBuf) {
+fn choose_folder(s: &mut State, id: u64, folder: PathBuf) {
+    let choice = s.importing.next_choice();
+    let Some(form) = form(s).filter(|form| form.id == id) else {
+        return;
+    };
+    form.choice = choice;
+    let library = form.library;
     let request = Request::ChooseFolder { library, folder };
     s.ask(request, move |s, response, _| {
-        if let (Response::FolderChosen(folder), Some(form)) = (response, form_into(s, library)) {
+        if let (Response::FolderChosen(folder), Some(form)) = (response, form_choosing(s, choice)) {
             form.folder = Some(folder);
         }
     });
@@ -126,7 +143,9 @@ pub(crate) fn view(s: &State, p: &Palette, form: &ImportForm, height: f32) -> El
         form.folder.is_none(),
     )
     .on_press(|s: &mut State| {
+        let choice = s.importing.next_choice();
         if let Some(form) = self::form(s) {
+            form.choice = choice;
             form.folder = None;
         }
     });
@@ -134,7 +153,6 @@ pub(crate) fn view(s: &State, p: &Palette, form: &ImportForm, height: f32) -> El
         let place = Path::new(library).join(folder.path());
         format!("{}, press to change", place.display())
     });
-    let library_id = form.library;
     let one = option(
         p,
         "one-folder",
@@ -145,7 +163,7 @@ pub(crate) fn view(s: &State, p: &Palette, form: &ImportForm, height: f32) -> El
             .unwrap_or("Pick one or create it in the folder window"),
         form.folder.is_some(),
     )
-    .on_press(move |s: &mut State| pick_folder(s, library_id));
+    .on_press(pick_folder);
     let to_album = option(
         p,
         "to-album",

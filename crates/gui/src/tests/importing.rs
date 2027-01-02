@@ -331,10 +331,10 @@ fn everything_missing_goes_into_a_folder_for_each_day() {
 #[test]
 fn what_was_imported_makes_room_for_what_is_still_missing() {
     let mut bench = listed();
-    assert!(bench.shows("7 not imported yet"));
+    assert!(bench.shows("8 not imported yet"));
     for (chosen, left) in [
-        ([1, 2], "5 not imported yet"),
-        ([0, 5], "3 not imported yet"),
+        ([1, 2], "6 not imported yet"),
+        ([0, 5], "4 not imported yet"),
     ] {
         bench.click(&format!("check-{}", chosen[0]));
         bench.click(&format!("shot-{}", chosen[1]));
@@ -346,9 +346,10 @@ fn what_was_imported_makes_room_for_what_is_still_missing() {
         assert_eq!(copy_of(&mut bench).shots, ids(chosen));
         bench.answer(Ok(Response::Done));
         for state in [ShotState::Waiting, ShotState::Copied] {
+            let is_copied = state == ShotState::Copied;
             let states = ids(chosen).into_iter().map(|id| (id, state.clone()));
             bench.tell(Event::ShotStates(states.collect()));
-            assert!(bench.shows(left));
+            assert_eq!(bench.shows(left), is_copied);
             assert!(!bench.has("selection-bar"));
             assert!(!bench.has(&format!("shot-{}", chosen[0])));
         }
@@ -648,7 +649,71 @@ fn files_that_are_left_out_are_named_even_after_copying() {
         ..import(Stage::Ready)
     })));
     assert!(bench.shows("5 items copied to “Library 1”"));
-    assert!(bench.shows("Could not read lost+found and 1 more. 1,204 only in iCloud, open them on the phone to download them. Files not shown: 1,200 CRW, 3 XML, 2 CTG, 1 unnamed, 1 more"));
+    for line in [
+        "1,204 only in iCloud, open them on the phone to download them",
+        "Could not read lost+found and 1 more",
+        "Files not shown: 1,200 CRW, 3 XML, 2 CTG, 1 unnamed, 1 more",
+    ] {
+        assert!(bench.shows(line), "{line}");
+    }
+}
+
+#[test]
+fn files_blikk_cannot_open_are_never_called_imported() {
+    let mut bench = open_at(SIZE, true);
+    bench.tell(Event::Shots(vec![shot(0, ShotState::Known)]));
+    bench.tell(Event::Import(Some(Import {
+        left_out: LeftOut {
+            kinds: [("CRW".to_owned(), 3)].into(),
+            ..LeftOut::default()
+        },
+        ..import(Stage::Ready)
+    })));
+    assert!(bench.shows("Every photo and video on CANON that Blikk can open is already imported."));
+}
+
+#[test]
+fn an_interrupted_import_waits_for_its_device() {
+    let mut bench = listed();
+    for stage in [
+        Stage::Connecting,
+        Stage::Failed("CANON was disconnected".to_owned()),
+    ] {
+        bench.tell(Event::Import(Some(Import {
+            left_over: 4,
+            ..import(stage)
+        })));
+        assert!(!bench.has("continue-copying"));
+    }
+}
+
+#[test]
+fn a_late_folder_never_replaces_a_newer_choice() {
+    let mut bench = listed();
+    bench.click("import-all");
+    bench.click("one-folder");
+    choose_folder(&mut bench, "Cat");
+    bench.click("by-day");
+    bench.answer(Ok(Response::FolderChosen(chosen_folder("Cat"))));
+    assert!(!bench.shows("Library 1/Cat"));
+
+    bench.click("confirm");
+    assert_eq!(copy_of(&mut bench).folder, None);
+}
+
+#[test]
+fn a_late_folder_never_reaches_another_dialog() {
+    let mut bench = listed();
+    bench.click("import-all");
+    bench.click("one-folder");
+    choose_folder(&mut bench, "Cat");
+    bench.press(Key::Escape);
+    bench.click("import-all");
+    bench.answer(Ok(Response::FolderChosen(chosen_folder("Cat"))));
+    assert!(!bench.shows("Library 1/Cat"));
+
+    bench.click("confirm");
+    assert_eq!(copy_of(&mut bench).folder, None);
 }
 
 #[test]

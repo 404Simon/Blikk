@@ -27,6 +27,7 @@ const TITLE: f32 = 60.0;
 const TOOLS: f32 = 44.0;
 const NOTICE: f32 = 52.0;
 const NOTICE_GAP: f32 = 12.0;
+const NOTICE_LINE: f32 = 22.0;
 const KINDS_NAMED: usize = 4;
 
 impl Tiled for Shot {
@@ -136,7 +137,17 @@ enum Notice<'a> {
     Copying(&'a Import),
     LeftOver(u64),
     Done(&'a Import),
-    LeftOut(&'a LeftOut),
+    LeftOut(Vec<String>),
+}
+
+impl Notice<'_> {
+    fn height(&self) -> f32 {
+        let more_lines = match self {
+            Self::LeftOut(lines) => lines.iter().skip(1).map(|_| NOTICE_LINE).sum(),
+            Self::Copying(_) | Self::LeftOver(_) | Self::Done(_) => 0.0,
+        };
+        NOTICE + more_lines
+    }
 }
 
 fn notices(s: &State) -> Vec<Notice<'_>> {
@@ -145,15 +156,15 @@ fn notices(s: &State) -> Vec<Notice<'_>> {
     };
     let copying = if import.copying.is_some() {
         Some(Notice::Copying(import))
-    } else if import.left_over > 0 {
+    } else if import.left_over > 0 && import.stage == Stage::Ready {
         Some(Notice::LeftOver(import.left_over))
     } else if import.copied + import.failed > 0 {
         Some(Notice::Done(import))
     } else {
         None
     };
-    let has_left_out = import.left_out != LeftOut::default();
-    let left_out = has_left_out.then_some(Notice::LeftOut(&import.left_out));
+    let left_out = left_out_lines(&import.left_out);
+    let left_out = (!left_out.is_empty()).then_some(Notice::LeftOut(left_out));
     copying.into_iter().chain(left_out).collect()
 }
 
@@ -167,7 +178,10 @@ fn is_ready(s: &State) -> bool {
 
 pub(crate) fn heading_height(s: &State) -> f32 {
     let tools = if is_ready(s) { TOOLS } else { 0.0 };
-    let notices = notices(s).iter().map(|_| NOTICE + NOTICE_GAP).sum::<f32>();
+    let notices: f32 = notices(s)
+        .iter()
+        .map(|notice| notice.height() + NOTICE_GAP)
+        .sum();
     TITLE + tools + notices
 }
 
@@ -246,6 +260,13 @@ fn nothing_left(s: &State, p: &Palette, source: &Source) -> El {
             "Not everything is imported",
             &format!("Some photos or videos on {name} could not be read."),
         )
+    } else if import.is_some_and(|import| !import.left_out.kinds.is_empty()) {
+        message(
+            p,
+            Icon::Check,
+            "Nothing new to import",
+            &format!("Every photo and video on {name} that Blikk can open is already imported."),
+        )
     } else {
         message(
             p,
@@ -311,6 +332,7 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
 
 fn heading(s: &State, p: &Palette, source: &Source) -> El {
     let missing = s.importing.count(ShotState::can_be_copied);
+    let waiting = s.importing.count(|state| *state == ShotState::Waiting);
     let title = row()
         .w_full()
         .h(TITLE)
@@ -330,9 +352,12 @@ fn heading(s: &State, p: &Palette, source: &Source) -> El {
                         .truncate(),
                 )
                 .children(is_ready(s).then(|| {
-                    text(format!("{} not imported yet", grouped(&missing)))
-                        .font(theme::tabular(theme::BODY))
-                        .color(p.soft)
+                    text(format!(
+                        "{} not imported yet",
+                        grouped(&(missing + waiting))
+                    ))
+                    .font(theme::tabular(theme::BODY))
+                    .color(p.soft)
                 })),
         )
         .children(sizes(s, p));
@@ -388,7 +413,7 @@ fn tools(s: &State, p: &Palette, source: &Source, missing: usize) -> El {
         .children(target)
 }
 
-fn left_out_words(left_out: &LeftOut) -> String {
+fn left_out_lines(left_out: &LeftOut) -> Vec<String> {
     let mut kinds: Vec<_> = left_out.kinds.iter().collect();
     kinds.sort_by_key(|(_, count)| Reverse(**count));
     let (named, rest) = kinds.split_at(kinds.len().min(KINDS_NAMED));
@@ -417,8 +442,7 @@ fn left_out_words(left_out: &LeftOut) -> String {
         let count = grouped(&left_out.only_in_icloud);
         format!("{count} only in iCloud, open them on the phone to download them")
     });
-    let sentences: Vec<_> = unreadable.into_iter().chain(icloud).chain(others).collect();
-    sentences.join(". ")
+    icloud.into_iter().chain(unreadable).chain(others).collect()
 }
 
 fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
@@ -427,7 +451,7 @@ fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
     } else {
         "import-notice"
     };
-    let (words, bar, actions) = match notice {
+    let (lines, bar, actions) = match notice {
         Notice::Copying(import) => {
             let copying = import.copying.unwrap_or_default();
             let words = format!(
@@ -440,7 +464,7 @@ fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
             let bar = progress(p, "Copying", share(copying.done_bytes, copying.total_bytes));
             let stop = button(p, "stop-copying", "Stop", Look::Quiet)
                 .on_press(|s: &mut State| s.ask(Request::StopCopying, |_, _, _| {}));
-            (words, Some(bar), vec![stop])
+            (vec![words], Some(bar), vec![stop])
         }
         Notice::LeftOver(left) => {
             let words = format!("The last import stopped with {} left", counted(left));
@@ -448,7 +472,7 @@ fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
                 .on_press(|s: &mut State| s.ask(Request::StopCopying, |_, _, _| {}));
             let resume = button(p, "continue-copying", "Continue", Look::Primary)
                 .on_press(|s: &mut State| s.ask(Request::ContinueCopying, |_, _, _| {}));
-            (words, None, vec![forget, resume])
+            (vec![words], None, vec![forget, resume])
         }
         Notice::Done(import) => {
             let library = import.library;
@@ -457,15 +481,15 @@ fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
             let words = with_failed(copied, import);
             let show = button(p, "show-copied", "Show them", Look::Quiet)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(Route::Library(library), tx));
-            (words, None, vec![show])
+            (vec![words], None, vec![show])
         }
-        Notice::LeftOut(left_out) => (left_out_words(left_out), None, Vec::new()),
+        Notice::LeftOut(lines) => (lines.clone(), None, Vec::new()),
     };
     row()
         .key(key)
         .role("status")
         .w_full()
-        .h(NOTICE)
+        .h(notice.height())
         .mb(NOTICE_GAP)
         .pl(14.0)
         .pr(10.0)
@@ -479,12 +503,13 @@ fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
                 .min_w(0.0)
                 .gap(6.0)
                 .pr(8.0)
-                .child(
-                    text(words)
+                .children(lines.into_iter().map(|line| {
+                    text(line.clone())
                         .font(theme::tabular(theme::BODY_STRONG))
                         .color(p.ink)
-                        .truncate(),
-                )
+                        .truncate()
+                        .help(line)
+                }))
                 .children(bar),
         )
         .children(actions)

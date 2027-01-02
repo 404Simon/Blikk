@@ -27,6 +27,7 @@ pub(crate) struct Importing {
     pub(crate) opening: Option<Source>,
     pub(crate) listing: u64,
     openings: u64,
+    choices: u64,
     previews: RefCell<Previews>,
 }
 
@@ -54,6 +55,11 @@ impl Importing {
             .iter()
             .filter(|shot| is_counted(&shot.state))
             .count()
+    }
+
+    pub(crate) const fn next_choice(&mut self) -> u64 {
+        self.choices += 1;
+        self.choices
     }
 
     fn show(&mut self) {
