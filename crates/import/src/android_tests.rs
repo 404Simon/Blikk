@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
+use futures_timer::Delay;
 use mtp_rs::mtp::{MtpDevice, UtcOffset};
 use mtp_rs::ptp::ObjectPropertyCode;
 use mtp_rs::virtual_device::{
@@ -18,7 +19,7 @@ use mtp_rs::virtual_device::{
 };
 use tempfile::TempDir;
 
-use crate::android::Android;
+use crate::android::{Android, Connection};
 use crate::excerpt::Excerpt;
 use crate::phone::Connected;
 use crate::process::Address;
@@ -83,7 +84,7 @@ impl Emulated {
     }
 
     fn open(&self) -> Android {
-        let mut phone = Android::open(self.location).unwrap();
+        let mut phone = Android::new(self.location);
         assert!(!phone.is_locked().unwrap());
         phone
     }
@@ -329,6 +330,42 @@ fn a_phone_that_stops_answering_ends_the_import() {
 }
 
 #[test]
+fn a_phone_that_does_not_answer_yet_is_asked_again() {
+    let emulated = Emulated::new("waking up", &[("a.jpg", b"sea")]);
+    let mut phone = emulated.open();
+    assert!(force_operation_wedge(emulated.serial));
+
+    assert!(phone.is_locked().unwrap());
+    assert!(!phone.is_locked().unwrap());
+    assert_eq!(list(&mut phone).len(), 1);
+}
+
+#[test]
+fn a_phone_that_answers_late_looks_locked_until_then() {
+    let emulated = Emulated::new("slow", &[("a.jpg", b"sea")]);
+    let location = emulated.location;
+    let mut phone = Android::new(location);
+    phone.connection = Connection::Opening(Box::pin(async move {
+        Delay::new(Duration::from_millis(1500)).await;
+        MtpDevice::open_by_location(location).await
+    }));
+
+    assert!(phone.is_locked().unwrap());
+    assert!(!phone.is_locked().unwrap());
+    assert_eq!(list(&mut phone).len(), 1);
+}
+
+#[test]
+fn a_phone_is_connected_until_it_is_unplugged() {
+    let emulated = Emulated::new("unplugged", &[]);
+    let phone = emulated.open();
+
+    assert!(phone.is_connected());
+    drop(emulated);
+    assert!(!phone.is_connected());
+}
+
+#[test]
 fn the_preview_of_a_large_video_is_a_part_of_it() {
     let film = [
         [20_000_000_u32.to_be_bytes(), *b"mdat"].concat(),
@@ -445,7 +482,10 @@ fn listing_a_large_folder_can_be_stopped_halfway() {
 
 #[test]
 fn a_missing_phone_is_disconnected() {
-    assert!(matches!(Android::open(1), Err(Error::Disconnected)));
+    let mut phone = Android::new(1);
+    for _ in 0..2 {
+        assert!(matches!(phone.is_locked(), Err(Error::Disconnected)));
+    }
 }
 
 #[test]

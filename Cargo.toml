@@ -60,6 +60,7 @@ blikk-media = { path = "crates/media" }
 crossbeam-channel = "0.5"
 data-encoding = "2"
 futures-executor = { version = "0.3", default-features = false, features = ["std"] }
+futures-timer = "3.0"
 futures-util = { version = "0.3", default-features = false }
 gstreamer = "0.25"
 gstreamer-app = "0.25"

@@ -3,6 +3,7 @@
     reason = "these tests act as the owner of a phone"
 )]
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -25,6 +26,7 @@ const PROGRAM: &str = "BLIKK_PROGRAM";
 const PATIENCE: Duration = Duration::from_mins(20);
 const FOLDER: &str = "Phone";
 const SAMPLES: usize = 8;
+const KINDS: usize = 8;
 const MOST_AT_ONCE: u64 = 3_000_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,6 +100,7 @@ impl<'a> Session<'a> {
         let device = self.view.sources[0].device.clone();
         let library = self.library;
         self.view.import = None;
+        let mut start = Instant::now();
         self.view
             .ask(Request::OpenImport { device, library })
             .unwrap();
@@ -111,8 +114,8 @@ impl<'a> Session<'a> {
             self.view.wait_until("unlocking the phone", |view| {
                 stage(view) != Some(&Stage::Locked)
             });
+            start = Instant::now();
         }
-        let start = Instant::now();
         self.view.wait_until("listing the phone", has_stopped);
         assert_eq!(stage(&self.view), Some(&Stage::Ready));
         assert!(!self.view.shots.is_empty(), "the phone has no photos");
@@ -137,14 +140,17 @@ impl<'a> Session<'a> {
             shots.filter(|shot| shot.kind == kind).count()
         };
         let left_out = &self.import().left_out;
+        let mut kinds: Vec<_> = left_out.kinds.iter().collect();
+        kinds.sort_by_key(|(_, count)| Reverse(**count));
+        kinds.truncate(KINDS);
         let words = format!(
-            "{} photos, {} photos with a clip, {} videos, {} only in iCloud, {} unreadable, other files: {:?}",
+            "{} photos, {} photos with a clip, {} videos, {} only in iCloud, {} unreadable, most other files: {:?}",
             count(ShotKind::Photo),
             count(ShotKind::Live),
             count(ShotKind::Video),
             left_out.only_in_icloud,
             left_out.unreadable.len(),
-            left_out.kinds,
+            kinds,
         );
         self.owner.tell(&words);
     }
@@ -340,9 +346,11 @@ struct Person;
 impl Owner for Person {
     fn please(&mut self, task: Task) {
         let words = match task {
-            Task::Connect => "Connect the phone with a cable and unlock it",
+            Task::Connect => {
+                "Connect the phone with a cable and unlock it. Android: tap the USB notification and choose “File transfer”"
+            }
             Task::Unlock => {
-                "Unlock the phone. iPhone: tap “Trust”. Android: tap the USB notification and choose “File transfer”"
+                "Unlock the phone. iPhone: tap “Trust”. Android: tap the USB notification and choose “File transfer”. If that is done, connect it again"
             }
             Task::Unplug => "Pull the cable out now",
         };

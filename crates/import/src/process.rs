@@ -113,7 +113,7 @@ fn open(opening: &Opening) -> Result<Importer> {
             }
             Box::new(Drive::new(root.clone()))
         }
-        Address::Android { location } => Box::new(Android::open(*location)?),
+        Address::Android { location } => Box::new(Android::new(*location)),
         Address::Iphone { udid, device } => Box::new(Iphone::open(udid.clone(), *device)?),
     };
     let unfinished = Shelf::prepare(&opening.library)?;
@@ -192,10 +192,17 @@ impl Importer {
             };
             let report = self
                 .obey(order, &mut reporter)
-                .unwrap_or_else(|error| Report::Failed(Failure::from(&error)));
+                .unwrap_or_else(|error| Report::Failed(self.explain(&error)));
             frame::write(&mut output, &report)?;
         }
         self.shelf.discard().map_err(io::Error::other)
+    }
+
+    fn explain(&self, error: &Error) -> Failure {
+        if matches!(error, Error::Unresponsive) && !self.source.is_connected() {
+            return Failure::Disconnected;
+        }
+        Failure::from(error)
     }
 
     fn obey(&mut self, order: Order, reporter: &mut Reporter<impl Write>) -> Result<Report> {

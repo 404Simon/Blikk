@@ -121,6 +121,9 @@ pub trait Source {
     ) -> Result<()>;
     fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint>;
     fn preview(&mut self, file: &SourceFile) -> Result<Excerpt>;
+    fn is_connected(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) fn size<T>(items: &[T]) -> u64 {

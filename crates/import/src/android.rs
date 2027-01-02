@@ -2,15 +2,18 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::convert::Infallible;
 use std::ffi::OsStr;
-use std::iter;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::time::Duration;
+use std::{iter, thread};
 
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::Device;
 use blikk_library::class::{Class, kind};
 use blikk_library::scan::is_hidden;
 use futures_executor::{block_on, block_on_stream};
+use futures_timer::Delay;
+use futures_util::future::{Either, select};
 use jiff::civil;
 use jiff::tz::TimeZone;
 use mtp_rs::mtp::{
@@ -29,6 +32,8 @@ const APPLE: u16 = 0x05ac;
 const SECOND: i64 = 1_000_000_000;
 const PRIVATE: [&str; 2] = ["Android/data", "Android/obb"];
 const CANCEL_WITHIN: Duration = Duration::from_secs(5);
+const ANSWER_WITHIN: Duration = Duration::from_secs(1);
+const NOTICED_WITHIN: Duration = Duration::from_millis(500);
 
 impl From<MtpDeviceInfo> for Connected {
     fn from(device: MtpDeviceInfo) -> Self {
@@ -91,8 +96,22 @@ fn follow(on_change: &mut OnChange) -> Result<Infallible> {
     Err(Error::Disconnected)
 }
 
+type Opening = Pin<Box<dyn Future<Output = std::result::Result<MtpDevice, MtpError>>>>;
+
+pub(crate) enum Connection {
+    Opening(Opening),
+    Open(MtpDevice),
+}
+
+impl Connection {
+    fn to(location: u64) -> Self {
+        Self::Opening(Box::pin(MtpDevice::open_by_location(location)))
+    }
+}
+
 pub struct Android {
-    device: MtpDevice,
+    location: u64,
+    pub(crate) connection: Connection,
     volumes: Vec<Volume>,
     objects: HashMap<PathBuf, Object>,
 }
@@ -115,15 +134,34 @@ struct Folder {
 }
 
 impl Android {
-    pub fn open(location: u64) -> Result<Self> {
+    #[must_use]
+    pub fn new(location: u64) -> Self {
         #[cfg(feature = "emulator")]
         let location = emulator::android::plug_in_again().unwrap_or(location);
-        let device = block_on(MtpDevice::open_by_location(location)).map_err(explain)?;
-        Ok(Self {
-            device,
+        Self {
+            location,
+            connection: Connection::to(location),
             volumes: Vec::new(),
             objects: HashMap::new(),
-        })
+        }
+    }
+
+    fn find_volumes(&mut self) -> Result<()> {
+        self.volumes.clear();
+        if let Connection::Opening(opening) = &mut self.connection {
+            let answer = block_on(select(opening, Delay::new(ANSWER_WITHIN)));
+            let Either::Left((device, _)) = answer else {
+                return Ok(());
+            };
+            self.connection = Connection::Open(device.map_err(explain)?);
+        }
+        if let Connection::Open(device) = &self.connection {
+            for storage in block_on(device.storages()).map_err(explain)? {
+                let name = self.free_name(&storage.info().description);
+                self.volumes.push(Volume { name, storage });
+            }
+        }
+        Ok(())
     }
 
     fn children(
@@ -211,12 +249,14 @@ struct Children {
 
 impl Source for Android {
     fn is_locked(&mut self) -> Result<bool> {
-        self.volumes.clear();
-        for storage in block_on(self.device.storages()).map_err(explain)? {
-            let name = self.free_name(&storage.info().description);
-            self.volumes.push(Volume { name, storage });
+        let found = self.find_volumes();
+        if found.is_err() {
+            self.connection = Connection::to(self.location);
         }
-        Ok(self.volumes.is_empty())
+        match found {
+            Err(Error::Unresponsive) => Ok(true),
+            found => found.map(|()| self.volumes.is_empty()),
+        }
     }
 
     fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {
@@ -332,6 +372,15 @@ impl Source for Android {
             });
         }
         whole(self, file)
+    }
+
+    fn is_connected(&self) -> bool {
+        thread::sleep(NOTICED_WITHIN);
+        MtpDevice::list_devices().map_or(true, |devices| {
+            devices
+                .iter()
+                .any(|device| device.location_id == self.location)
+        })
     }
 }
 

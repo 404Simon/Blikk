@@ -192,6 +192,8 @@ dependencies = [
  "blikk-library",
  "crossbeam-channel",
  "futures-executor",
+ "futures-timer",
+ "futures-util",
  "jiff",
  "landlock",
  "mtp-rs",
