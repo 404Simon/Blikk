@@ -1,7 +1,10 @@
-use rune::{El, ScrollSpec, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, row, text};
 
+use crate::dialogs::entry;
 use crate::icons::Icon;
+use crate::importing::icon_of;
 use crate::shell::{MARGIN, Scene};
+use crate::state::State;
 use crate::texts::say;
 use crate::theme::{self, Palette};
 
@@ -10,11 +13,20 @@ const WIDTH: f32 = 560.0;
 
 pub(crate) fn view(scene: &Scene) -> El {
     let Scene {
+        state: s,
         palette: p,
         width,
         height,
         ..
     } = scene;
+    let sources = s.importing.sources.iter().enumerate();
+    let sources = sources.map(|(index, source)| {
+        let key = format!("connected-{index}");
+        let action = say!("import.action").to_owned();
+        let connected = source.clone();
+        entry(p, key, icon_of(source), &source.name, Some(action))
+            .on_press(move |s: &mut State, tx: &mut Tx| s.import_from(connected.clone(), tx))
+    });
     col()
         .key("connect")
         .size(*width, *height)
@@ -34,6 +46,7 @@ pub(crate) fn view(scene: &Scene) -> El {
                 .w_full()
                 .max_w(WIDTH)
                 .gap(24.0)
+                .children(sources)
                 .child(
                     text(say!("connect.about"))
                         .font(theme::BODY)
