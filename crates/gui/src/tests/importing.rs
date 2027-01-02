@@ -8,6 +8,7 @@ use blikk_core::item::{AlbumId, LibraryId, LocalTime, Presence};
 use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Event, Request, Response, Snapshot};
 use blikk_core::scanned::Scanned;
+use rune::a11y::Toggled;
 use rune::{FileDialogKind, Key, Mods};
 
 use super::bench::{Bench, START, Screen, USUAL, library, photos, snapshot};
@@ -33,6 +34,26 @@ fn import(stage: Stage) -> Import {
         scanned: Scanned::everything(),
         left_out: LeftOut::default(),
     }
+}
+
+fn phone(stage: Stage) -> Import {
+    let device = Device::Android {
+        id: "pixel".to_owned(),
+    };
+    Import {
+        scanned: Scanned::usual(&device),
+        source: Source {
+            device,
+            name: "Pixel".to_owned(),
+        },
+        ..import(stage)
+    }
+}
+
+fn answer_folders(bench: &mut Bench, parent: &str, folders: &[&str]) {
+    assert_eq!(order(bench), Request::Folders(parent.into()));
+    let folders = folders.iter().map(PathBuf::from).collect();
+    bench.answer(Ok(Response::Folders(folders)));
 }
 
 fn shot(id: u32, state: ShotState) -> Shot {
@@ -179,6 +200,14 @@ fn every_step_of_an_import_is_accessible_and_fits_the_window() {
         check(&bench, "folder and album");
         bench.press(Key::Escape);
         check(&bench, "chosen shots");
+        bench.click("folders-open");
+        check(&bench, "folders of a slow device");
+        answer_folders(&mut bench, "", &["DCIM", "Movies"]);
+        bench.click("unfold-DCIM");
+        answer_folders(&mut bench, "DCIM", &["DCIM/Camera", "DCIM/Screenshots"]);
+        bench.click("folder-DCIM/Screenshots");
+        check(&bench, "folders");
+        bench.press(Key::Escape);
 
         let copying = Copying {
             done: 1200,
@@ -223,6 +252,8 @@ fn every_step_of_an_import_is_accessible_and_fits_the_window() {
         }
         bench.tell(Event::Shots(Vec::new()));
         check(&bench, "nothing new");
+        bench.tell(Event::Import(Some(phone(Stage::Ready))));
+        check(&bench, "nothing in the chosen folders");
         bench.tell(Event::Import(Some(import(Stage::Failed(
             Problem::Disconnected,
         )))));
@@ -891,4 +922,116 @@ fn a_listing_that_is_faster_than_the_answer_scrolls_to_its_end() {
         bench.rt.state.scroll.point_at(1.0, 1.0).to_bits()
     };
     assert_eq!(end(true), end(false));
+}
+
+fn choosing_folders() -> Bench {
+    let mut bench = listed();
+    bench.tell(Event::Import(Some(phone(Stage::Ready))));
+    bench.click("folders-open");
+    answer_folders(&mut bench, "", &["Pictures", "DCIM", "android"]);
+    answer_folders(&mut bench, "DCIM", &["DCIM/Camera", "DCIM/Screenshots"]);
+    bench
+}
+
+fn checked(bench: &Bench, folder: &str) -> Option<Toggled> {
+    let tree = bench.rt.accessibility_tree();
+    let mut nodes = tree.nodes.iter().map(|(_, node)| node);
+    nodes
+        .find(|node| node.toggled().is_some() && node.label() == Some(folder))?
+        .toggled()
+}
+
+#[test]
+fn the_folders_of_a_phone_are_chosen_from_its_own() {
+    let mut bench = choosing_folders();
+    assert_eq!(checked(&bench, "All folders"), Some(Toggled::Mixed));
+    assert_eq!(checked(&bench, "DCIM"), Some(Toggled::Mixed));
+    assert_eq!(checked(&bench, "Camera"), Some(Toggled::True));
+    assert_eq!(checked(&bench, "Screenshots"), Some(Toggled::False));
+    assert_eq!(checked(&bench, "Pictures"), Some(Toggled::False));
+
+    bench.click("unfold-Pictures");
+    answer_folders(&mut bench, "Pictures", &["Pictures/Trip"]);
+    bench.click("folder-Pictures/Trip");
+    bench.click("folder-DCIM");
+    assert_eq!(checked(&bench, "DCIM"), Some(Toggled::True));
+    assert_eq!(checked(&bench, "Pictures"), Some(Toggled::Mixed));
+    bench.click("confirm");
+
+    let mut chosen = Scanned::default();
+    chosen.set(Path::new("DCIM"), true);
+    chosen.set(Path::new("Pictures/Trip"), true);
+    assert_eq!(order(&mut bench), Request::Scan(chosen));
+    assert!(!bench.has("dialog"));
+}
+
+#[test]
+fn a_folder_the_phone_does_not_have_is_no_exception() {
+    let mut bench = listed();
+    bench.tell(Event::Import(Some(phone(Stage::Ready))));
+    bench.click("folders-open");
+    answer_folders(&mut bench, "", &["DCIM"]);
+    answer_folders(&mut bench, "DCIM", &["DCIM/Camera"]);
+
+    assert_eq!(checked(&bench, "DCIM"), Some(Toggled::True));
+    assert!(!bench.has("unfold-"));
+    bench.click("confirm");
+    assert!(!bench.has("dialog"));
+    assert_eq!(bench.waiting_requests(), []);
+}
+
+#[test]
+fn at_least_one_folder_has_to_be_chosen() {
+    let mut bench = choosing_folders();
+    bench.click("folder-");
+    assert_eq!(checked(&bench, "android"), Some(Toggled::True));
+    bench.click("folder-");
+    assert_eq!(checked(&bench, "Camera"), Some(Toggled::False));
+    bench.click("confirm");
+    assert!(bench.has("dialog"));
+
+    bench.click("folder-android");
+    bench.click("confirm");
+    let mut chosen = Scanned::default();
+    chosen.set(Path::new("android"), true);
+    assert_eq!(order(&mut bench), Request::Scan(chosen));
+}
+
+#[test]
+fn folders_that_cannot_be_listed_can_be_tried_again() {
+    let mut bench = choosing_folders();
+    bench.click("unfold-android");
+    assert_eq!(order(&mut bench), Request::Folders("android".into()));
+    bench.answer(Err(Problem::Unreadable));
+    bench.click("unfold-android");
+    answer_folders(&mut bench, "android", &[]);
+    assert!(!bench.has("unfold-android"));
+
+    bench.tell(Event::Import(Some(phone(Stage::Failed(
+        Problem::Disconnected,
+    )))));
+    assert!(!bench.has("dialog"));
+}
+
+#[test]
+fn folders_are_chosen_between_copies_and_not_on_an_iphone() {
+    let mut bench = listed();
+    assert!(bench.has("folders-open"));
+    let copying = Import {
+        copying: Some(Copying::default()),
+        ..phone(Stage::Ready)
+    };
+    bench.tell(Event::Import(Some(copying)));
+    assert!(!bench.has("folders-open"));
+    let iphone = Import {
+        source: Source {
+            device: Device::Iphone {
+                udid: "iphone".to_owned(),
+            },
+            name: "iPhone".to_owned(),
+        },
+        ..import(Stage::Ready)
+    };
+    bench.tell(Event::Import(Some(iphone)));
+    assert!(!bench.has("folders-open"));
 }

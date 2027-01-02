@@ -8,6 +8,7 @@ use crate::texts::say;
 use crate::theme::{self, CONTROL, DIALOG_RADIUS, ICON, Palette, RADIUS};
 
 const DIALOG_WIDTH: f32 = 360.0;
+pub(crate) const TICK: f32 = 18.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Look {
@@ -60,6 +61,20 @@ pub(crate) fn enabled(element: El, on: bool) -> El {
     } else {
         element.disabled(true).opacity(0.5)
     }
+}
+
+pub(crate) fn tick(p: &Palette, radius: f32, mark: Option<Icon>) -> El {
+    let (line, fill) = if mark.is_some() {
+        (p.accent, p.accent)
+    } else {
+        (p.soft, p.popup)
+    };
+    el().size(TICK, TICK)
+        .center()
+        .radius(radius)
+        .border(1.5, line)
+        .fill(fill)
+        .children(mark.map(|icon| icon.draw(12.0).color(p.on_accent)))
 }
 
 pub(crate) fn choice(

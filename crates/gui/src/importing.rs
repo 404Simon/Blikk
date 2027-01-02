@@ -209,7 +209,7 @@ impl State {
         self.importing.import.clone_from(&import);
         if import.as_ref().map(|import| &import.stage) != Some(&Stage::Ready) {
             self.dialog
-                .take_if(|dialog| matches!(dialog, Dialog::ChooseLibrary));
+                .take_if(|dialog| matches!(dialog, Dialog::ChooseLibrary | Dialog::Folders(_)));
         }
         let is_in_sight = self.route == Route::Import && !self.importing.is_closed();
         if let Some(import) = import

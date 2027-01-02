@@ -5,10 +5,11 @@ use blikk_core::import::{
 };
 use blikk_core::item::LocalTime;
 use blikk_core::protocol::Request;
-use rune::{Color, El, Transition, Tx, col, el, row, text};
+use rune::{Align, Color, El, Transition, Tx, col, el, row, text};
 
 use crate::days::moment_label;
 use crate::dialogs::Dialog;
+use crate::folder_dialog;
 use crate::grid::{self, Tiled};
 use crate::icons::Icon;
 use crate::import_dialog;
@@ -25,6 +26,7 @@ use crate::theme::{self, CONTROL, Palette, RADIUS, TILE_RADIUS};
 use crate::widgets::{Look, button, icon_button, pressable, progress};
 
 const TITLE: f32 = 60.0;
+const ROOMY: f32 = 560.0;
 const TOOLS: f32 = 44.0;
 const NOTICE: f32 = 52.0;
 const NOTICE_GAP: f32 = 12.0;
@@ -237,8 +239,20 @@ fn message(p: &Palette, icon: Icon, title: &str, note: &str) -> El {
         .px(32.0)
         .role("status")
         .child(icon.draw(40.0).color(p.soft).mb(10.0))
-        .child(text(title).font(theme::HEADING).color(p.ink).wrap())
-        .child(text(note).font(theme::BODY).color(p.soft).wrap())
+        .child(
+            text(title)
+                .font(theme::HEADING)
+                .color(p.ink)
+                .wrap()
+                .align(Align::Center),
+        )
+        .child(
+            text(note)
+                .font(theme::BODY)
+                .color(p.soft)
+                .wrap()
+                .align(Align::Center),
+        )
 }
 
 fn nothing_left(s: &State, p: &Palette, source: &Source) -> El {
@@ -246,12 +260,24 @@ fn nothing_left(s: &State, p: &Palette, source: &Source) -> El {
     let is_waiting = s.importing.count(|state| *state == ShotState::Waiting) > 0;
     let import = s.importing.import.as_ref();
     let may_miss_photos = import.is_some_and(|import| import.left_out.may_miss_photos());
+    let has_chosen = import.is_some_and(|import| !import.scanned.is_everything());
     if s.importing.shots.is_empty() && may_miss_photos {
         message(
             p,
             Icon::Warning,
             say!("import.nothing"),
             &say!("import.nothing_read", device = name),
+        )
+    } else if s.importing.shots.is_empty() && has_chosen {
+        message(
+            p,
+            Icon::Import,
+            say!("import.nothing"),
+            &say!("import.nothing_chosen", device = name),
+        )
+        .children(
+            folder_dialog::can_open(s)
+                .then(|| folder_dialog::opener(p, "other-folders", false).mt(12.0)),
         )
     } else if s.importing.shots.is_empty() {
         message(
@@ -273,6 +299,13 @@ fn nothing_left(s: &State, p: &Palette, source: &Source) -> El {
             Icon::Warning,
             say!("import.incomplete"),
             &say!("import.incomplete_note", device = name),
+        )
+    } else if has_chosen {
+        message(
+            p,
+            Icon::Check,
+            say!("import.nothing_new"),
+            &say!("import.nothing_new_chosen", device = name),
         )
     } else if import.is_some_and(|import| !import.left_out.kinds.is_empty()) {
         message(
@@ -397,6 +430,10 @@ fn heading(s: &State, p: &Palette, source: &Source) -> El {
                         .font(theme::tabular(theme::BODY))
                         .color(p.soft)
                 })),
+        )
+        .children(
+            folder_dialog::can_open(s)
+                .then(|| folder_dialog::opener(p, "folders-open", photos_width(s) < ROOMY)),
         )
         .children(sizes(s, p));
     col()

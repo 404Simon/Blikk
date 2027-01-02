@@ -12,10 +12,9 @@ use crate::problems::words;
 use crate::state::{Route, State};
 use crate::texts::{say, say_count};
 use crate::theme::{self, Palette, RADIUS};
-use crate::widgets::{Look, answers, dialog, field, pressable};
+use crate::widgets::{Look, TICK, answers, dialog, field, pressable, tick};
 
 const ALBUM: &str = "import-album";
-const MARK: f32 = 18.0;
 const INDENT: f32 = 28.0;
 const CHOICES: f32 = 200.0;
 
@@ -264,24 +263,17 @@ fn start(s: &mut State, _: &mut Tx) {
 }
 
 fn option(p: &Palette, key: &str, role: &'static str, label: &str, note: &str, is_on: bool) -> El {
-    let radius = if role == "radio" { MARK / 2.0 } else { 5.0 };
-    let mark = el()
-        .size(MARK, MARK)
-        .center()
-        .radius(radius)
-        .border(1.5, if is_on { p.accent } else { p.soft })
-        .fill(if is_on { p.accent } else { p.popup })
-        .children(is_on.then(|| Icon::Check.draw(12.0).color(p.on_accent)));
+    let radius = if role == "radio" { TICK / 2.0 } else { 5.0 };
     pressable(row().key(key), role, label)
         .checked(is_on)
         .w_full()
         .py(8.0)
         .px(8.0)
-        .gap(INDENT - MARK)
+        .gap(INDENT - TICK)
         .items_start()
         .radius(RADIUS)
         .hover_fill(p.hover)
-        .child(mark)
+        .child(tick(p, radius, is_on.then_some(Icon::Check)))
         .child(
             col()
                 .grow(1.0)

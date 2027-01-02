@@ -6,6 +6,7 @@ mod connect_page;
 mod days;
 mod dialogs;
 mod drives;
+mod folder_dialog;
 mod grid;
 mod icons;
 mod import_dialog;

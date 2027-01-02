@@ -2,6 +2,7 @@ use blikk_core::item::{AlbumId, ItemId, LibraryId};
 use blikk_core::protocol::{Request, Response};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 
+use crate::folder_dialog::{self, FolderForm};
 use crate::icons::Icon;
 use crate::import_dialog::{self, ImportForm};
 use crate::state::{Route, State};
@@ -17,6 +18,7 @@ pub(crate) enum Dialog {
     DeleteAlbum(AlbumId),
     ForgetLibrary(LibraryId),
     ChooseLibrary,
+    Folders(Box<FolderForm>),
     Import(Box<ImportForm>),
 }
 
@@ -83,6 +85,7 @@ pub(crate) fn view(s: &State, p: &Palette, open: &Dialog, height: f32) -> El {
         }
         Dialog::ChooseAlbum(items) => choose_view(s, p, items, height),
         Dialog::ChooseLibrary => choose_library_view(s, p, height),
+        Dialog::Folders(form) => folder_dialog::view(s, p, form, height),
         Dialog::Import(form) => import_dialog::view(s, p, form, height),
         Dialog::DeleteAlbum(album) => {
             let album = *album;
