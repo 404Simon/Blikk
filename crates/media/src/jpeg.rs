@@ -27,10 +27,12 @@ pub(crate) fn header(reader: impl Read) -> Result<Header> {
     })
 }
 
-pub(crate) fn is_sequential(reader: impl Read) -> bool {
+pub(crate) fn sequential_size(reader: impl Read) -> Option<(u32, u32)> {
     let mut decoder = Decoder::new(reader);
-    let header = decoder.read_info().ok().and_then(|()| decoder.info());
-    header.is_some_and(|header| header.coding_process == CodingProcess::DctSequential)
+    decoder.read_info().ok()?;
+    let header = decoder.info()?;
+    (header.coding_process == CodingProcess::DctSequential)
+        .then(|| (header.width.into(), header.height.into()))
 }
 
 pub(crate) fn load(reader: impl Read, edge: Option<u32>) -> Result<Option<RgbImage>> {

@@ -104,10 +104,14 @@ impl Folder {
     }
 
     fn video(&self, name: &str, format: &str) -> PathBuf {
+        self.filmed(name, "pattern=red", format)
+    }
+
+    fn filmed(&self, name: &str, picture: &str, format: &str) -> PathBuf {
         gstreamer::init().unwrap();
         let path = self.0.path().join(name);
         let pipeline = gstreamer::parse::launch(&format!(
-            "videotestsrc num-buffers=60 pattern=red ! video/x-raw,width=320,height=180,framerate=30/1
+            "videotestsrc num-buffers=60 {picture} ! video/x-raw,width=320,height=180,framerate=30/1
              ! {format} ! filesink location=\"{}\"",
             path.display()
         ))
@@ -343,6 +347,48 @@ fn a_video_has_a_length_a_size_and_a_poster() {
             *folder.thumbnail(&path).get_pixel(160, 90),
             [255, 0, 0]
         ));
+    }
+}
+
+#[test]
+fn a_video_filmed_upright_is_shown_upright() {
+    let folder = Folder::new();
+    for (turn, width, height) in [
+        (0, 320, 180),
+        (90, 180, 320),
+        (180, 320, 180),
+        (270, 180, 320),
+    ] {
+        let format = format!("jpegenc ! taginject tags=image-orientation=rotate-{turn} ! qtmux");
+        let path = folder.video("a.mov", &format);
+
+        let size = Some(Size { width, height });
+        assert_eq!(inspect(&path).unwrap().size, size, "{turn}");
+        let drawn = folder.thumbnail(&path);
+        assert_eq!(drawn.height() > drawn.width(), height > width, "{turn}");
+    }
+}
+
+#[test]
+fn a_bright_video_keeps_its_colours() {
+    let folder = Folder::new();
+    for (colorimetry, filmed, shown) in [
+        ("bt709", 0xffc8_3c3c_u32, [200, 60, 60]),
+        ("bt2100-hlg", 0xff93_4f42, [189, 79, 76]),
+        ("bt2100-hlg", 0xff6f_9951, [93, 176, 83]),
+        ("bt2100-pq", 0xff7b_564e, [200, 60, 60]),
+        ("bt2100-pq", 0xff53_4c82, [60, 60, 200]),
+    ] {
+        let path = folder.filmed(
+            "a.mov",
+            &format!("pattern=solid-color foreground-color={filmed}"),
+            &format!("videoconvert ! video/x-raw,format=I420,colorimetry={colorimetry} ! openh264enc bitrate=2000000 ! h264parse ! qtmux"),
+        );
+        let drawn = *folder.thumbnail(&path).get_pixel(160, 90);
+        assert!(
+            is_close(drawn, shown),
+            "{colorimetry}: {drawn:?} instead of {shown:?}"
+        );
     }
 }
 

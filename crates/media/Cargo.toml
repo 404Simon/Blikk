@@ -11,6 +11,7 @@ publish.workspace = true
 blikk-core.workspace = true
 gstreamer.workspace = true
 gstreamer-app.workspace = true
+gstreamer-video.workspace = true
 image.workspace = true
 jiff.workspace = true
 jpeg-decoder.workspace = true

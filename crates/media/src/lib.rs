@@ -1,4 +1,5 @@
 mod cr3;
+mod hdr;
 mod heif;
 mod jpeg;
 mod motion;
@@ -121,7 +122,7 @@ pub fn is_shown_directly(path: &Path) -> io::Result<bool> {
 }
 
 pub fn convert(path: &Path, target: &Path) -> Result<()> {
-    let mut picture = photo::load(path, None)?;
+    let mut picture = photo::load(path, Some(photo::LARGEST_SHOWN))?;
     if picture.width().max(picture.height()) > photo::LARGEST_SHOWN {
         picture = shrink(&picture, photo::LARGEST_SHOWN);
     }

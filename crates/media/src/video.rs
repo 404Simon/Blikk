@@ -10,7 +10,8 @@ use gstreamer::{
 use gstreamer_app::AppSink;
 use image::RgbImage;
 
-use crate::{Error, Known, Result, time};
+use crate::hdr::{self, Curve};
+use crate::{Error, Known, Result, THUMBNAIL_EDGE, shrink, time};
 
 const TIMEOUT: ClockTime = ClockTime::from_seconds(20);
 const LATEST_POSTER: ClockTime = ClockTime::from_seconds(1);
@@ -18,7 +19,7 @@ const RGB: usize = 3;
 
 pub(crate) fn inspect(path: &Path) -> Result<Known> {
     let player = Player::open(path)?;
-    let (width, height) = player.frame()?.dimensions();
+    let (width, height) = player.frame()?.picture.dimensions();
     Ok(Known {
         size: Size { width, height },
         milliseconds: player
@@ -37,7 +38,7 @@ pub(crate) fn poster(path: &Path) -> Result<RgbImage> {
 }
 
 pub(crate) fn first_frame(path: &Path) -> Result<RgbImage> {
-    Player::open(path)?.frame()
+    Ok(Player::open(path)?.frame()?.small())
 }
 
 fn early_frame(path: &Path) -> Result<RgbImage> {
@@ -45,7 +46,22 @@ fn early_frame(path: &Path) -> Result<RgbImage> {
     if let Some(duration) = player.duration() {
         player.seek((duration / 3).min(LATEST_POSTER))?;
     }
-    player.frame()
+    Ok(player.frame()?.small())
+}
+
+struct Frame {
+    picture: RgbImage,
+    curve: Option<Curve>,
+}
+
+impl Frame {
+    fn small(&self) -> RgbImage {
+        let mut picture = shrink(&self.picture, THUMBNAIL_EDGE);
+        if let Some(curve) = self.curve {
+            hdr::to_sdr(&mut picture, curve);
+        }
+        picture
+    }
 }
 
 struct Player {
@@ -150,7 +166,7 @@ impl Player {
         self.wait()
     }
 
-    fn frame(&self) -> Result<RgbImage> {
+    fn frame(&self) -> Result<Frame> {
         let sample = self
             .sink
             .try_pull_preroll(TIMEOUT)
@@ -171,7 +187,11 @@ impl Player {
         for row in map.chunks(stride) {
             pixels.extend(row.get(..line).ok_or(Error::NoPicture)?);
         }
-        RgbImage::from_raw(width, height, pixels).ok_or(Error::NoPicture)
+        let colorimetry = layout.and_then(|layout| layout.get::<&str>("colorimetry").ok());
+        Ok(Frame {
+            picture: RgbImage::from_raw(width, height, pixels).ok_or(Error::NoPicture)?,
+            curve: colorimetry.and_then(Curve::of),
+        })
     }
 }
 

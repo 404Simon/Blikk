@@ -28,16 +28,15 @@ fn start_of(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn is_shown_directly(path: &Path) -> io::Result<bool> {
-    let is_decodable = match image::guess_format(&start_of(path)?) {
-        Ok(ImageFormat::Jpeg) => jpeg::is_sequential(BufReader::new(File::open(path)?)),
-        Ok(ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif | ImageFormat::Bmp) => true,
-        _ => false,
+    let size = match image::guess_format(&start_of(path)?) {
+        Ok(ImageFormat::Jpeg) => jpeg::sequential_size(BufReader::new(File::open(path)?)),
+        Ok(ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif | ImageFormat::Bmp) => {
+            let reader = ImageReader::open(path)?.with_guessed_format()?;
+            reader.into_dimensions().ok()
+        }
+        _ => None,
     };
-    let reader = ImageReader::open(path)?.with_guessed_format()?;
-    Ok(is_decodable
-        && reader
-            .into_dimensions()
-            .is_ok_and(|(width, height)| width.max(height) <= LARGEST_SHOWN))
+    Ok(size.is_some_and(|(width, height)| width.max(height) <= LARGEST_SHOWN))
 }
 
 fn format(path: &Path) -> Result<Format> {

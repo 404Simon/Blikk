@@ -65,6 +65,7 @@ futures-timer = "3.0"
 futures-util = { version = "0.3", default-features = false }
 gstreamer = "0.25"
 gstreamer-app = "0.25"
+gstreamer-video = { version = "0.25", features = ["v1_18"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 jpeg-decoder = { version = "0.3", default-features = false }
 landlock = "0.4"
