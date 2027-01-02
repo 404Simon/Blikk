@@ -13,7 +13,7 @@ results=$PWD/target/test-phone
 mkdir -p "$results"
 TMPDIR=$(mktemp --directory "$results/copies.XXXXXX")
 trap 'rm -rf "$TMPDIR"' EXIT
-export TMPDIR BLIKK_PROGRAM=$PWD/target/release/blikk BLIKK_LOG=${BLIKK_LOG:-debug}
+export TMPDIR BLIKK_PROGRAM=$PWD/target/release/blikk BLIKK_LOG=${BLIKK_LOG:-debug,nusb=info,mtp_rs=info}
 if ! cargo test --quiet --locked --package blikk-daemon --test service -- \
     --ignored --exact --nocapture session::a_session_with_a_real_phone_works \
     2>"$results/log" | tee "$results/report"; then
