@@ -24,9 +24,9 @@ use tempfile::TempDir;
 use crate::confine;
 use crate::drive::Drive;
 use crate::excerpt::Excerpt;
-use crate::process::{Address, Failure, Importer, Opening, Remote, run};
+use crate::process::{Address, Failure, Importer, Opening, Previews, Remote, run};
 use crate::shelf::{Placing, Shelf, UNFINISHED};
-use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile};
+use crate::source::{Error, Extent, Listing, Moment, Obstacle, Result, Source, SourceFile};
 
 const TAKEN: Duration = Duration::from_secs(1_700_000_000);
 
@@ -44,7 +44,7 @@ impl Source for Fake {
         Ok(obstacle)
     }
 
-    fn preview(&mut self, file: &SourceFile) -> Result<Excerpt> {
+    fn preview(&mut self, file: &SourceFile, _: Extent) -> Result<Excerpt> {
         Ok(Excerpt::whole(self.files[&file.path].clone()))
     }
 
@@ -62,13 +62,13 @@ impl Source for Fake {
     fn read(
         &mut self,
         file: &SourceFile,
-        on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+        on_moment: &mut dyn FnMut(Moment<'_>) -> Result<()>,
     ) -> Result<()> {
         for (count, bytes) in self.files[&file.path].chunks(3).enumerate() {
             if self.unplugged_after == Some(count) {
                 return Err(Error::Disconnected);
             }
-            on_bytes(bytes)?;
+            on_moment(Moment::Bytes(bytes))?;
         }
         Ok(())
     }
@@ -140,7 +140,7 @@ impl Library {
         for path in files.iter().rev() {
             let file = phone.file(path);
             placing.push(Placing {
-                fetched: importer.fetch(phone, &file, &mut |_| Ok(()))?,
+                fetched: importer.fetch(phone, &file, &mut |_, _| Ok(()))?,
                 name: path.file_name().unwrap().to_owned(),
                 twins: twins.iter().map(PathBuf::from).collect(),
             });
@@ -274,7 +274,7 @@ fn a_file_that_grew_or_shrank_is_refused() {
         file.bytes = listed;
 
         let mut shelf = Shelf::open(library.0.path()).unwrap();
-        let fetched = shelf.fetch(&mut phone, &file, &mut |_| Ok(()));
+        let fetched = shelf.fetch(&mut phone, &file, &mut |_, _| Ok(()));
 
         assert!(matches!(fetched, Err(Error::Changed)));
         assert!(library.contents().is_empty());
@@ -378,7 +378,7 @@ fn a_file_that_was_replaced_on_the_card_is_refused() {
         .unwrap();
 
     let mut shelf = Shelf::open(library.0.path()).unwrap();
-    let fetched = shelf.fetch(&mut drive, &listed.files[0], &mut |_| Ok(()));
+    let fetched = shelf.fetch(&mut drive, &listed.files[0], &mut |_, _| Ok(()));
 
     assert!(matches!(fetched, Err(Error::Changed)));
     assert!(library.contents().is_empty());
@@ -435,6 +435,16 @@ fn the_kernel_only_lets_an_import_add_files() {
         ("new/1.jpg", "new"),
     ];
     assert_eq!(library.contents(), contents(&expected));
+}
+
+pub(crate) struct NoPreviews;
+
+impl Previews for NoPreviews {
+    fn next(&mut self) -> Option<(SourceFile, Extent)> {
+        None
+    }
+
+    fn show(&mut self, _: std::result::Result<Excerpt, Failure>) {}
 }
 
 pub(crate) struct Desk {
@@ -520,7 +530,10 @@ fn a_card_is_imported_by_a_confined_process() {
     };
     assert_eq!(listing.left_out, left_out);
     listing.files.truncate(1);
-    let fetched = desk.remote().fetch(listing.files, on_progress).unwrap();
+    let fetched = desk
+        .remote()
+        .fetch(listing.files, on_progress, &mut NoPreviews)
+        .unwrap();
     let placing = Placing {
         fetched: fetched[0].clone(),
         name: "a.jpg".into(),
@@ -595,15 +608,19 @@ fn a_cancelled_copy_leaves_nothing_and_the_next_one_works() {
         .files;
     let (photo, video) = (files[0].clone(), files[1].clone());
 
-    let cancelled = desk
-        .remote()
-        .fetch(vec![photo.clone(), video], &mut |_| ControlFlow::Break(()));
+    let cancelled = desk.remote().fetch(
+        vec![photo.clone(), video],
+        &mut |_| ControlFlow::Break(()),
+        &mut NoPreviews,
+    );
     assert_eq!(cancelled.unwrap_err(), Failure::Cancelled);
     assert!(library.contents().is_empty());
 
-    let fetched = desk
-        .remote()
-        .fetch(vec![photo], &mut |_| ControlFlow::Continue(()));
+    let fetched = desk.remote().fetch(
+        vec![photo],
+        &mut |_| ControlFlow::Continue(()),
+        &mut NoPreviews,
+    );
     assert_eq!(fetched.unwrap().len(), 1);
     desk.close();
     assert!(library.contents().is_empty());

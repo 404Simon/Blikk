@@ -9,7 +9,7 @@ use blikk_library::scan::{is_hidden, modified, scan_chosen};
 use blikk_library::scope::Scopes;
 
 use crate::excerpt::Excerpt;
-use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile, size};
+use crate::source::{Error, Extent, Listing, Moment, Obstacle, Result, Source, SourceFile, size};
 
 const CHUNK: usize = 1024 * 1024;
 
@@ -87,7 +87,7 @@ impl Source for Drive {
     fn read(
         &mut self,
         file: &SourceFile,
-        on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+        on_moment: &mut dyn FnMut(Moment<'_>) -> Result<()>,
     ) -> Result<()> {
         let mut source =
             File::open(self.root.join(&file.path)).map_err(|error| self.explain(&error))?;
@@ -95,7 +95,7 @@ impl Source for Drive {
         loop {
             match source.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(count) => on_bytes(chunk.get(..count).unwrap_or_default())?,
+                Ok(count) => on_moment(Moment::Bytes(chunk.get(..count).unwrap_or_default()))?,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(self.explain(&error)),
             }
@@ -114,7 +114,7 @@ impl Source for Drive {
             .map_err(|error| self.explain(&error))
     }
 
-    fn preview(&mut self, file: &SourceFile) -> Result<Excerpt> {
+    fn preview(&mut self, file: &SourceFile, _: Extent) -> Result<Excerpt> {
         let content = fs::read(self.root.join(&file.path));
         content
             .map(Excerpt::whole)

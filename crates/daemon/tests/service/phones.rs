@@ -181,6 +181,44 @@ fn previews_come_from_the_phone_even_while_it_copies() {
 }
 
 #[test]
+fn a_large_copy_does_not_hold_up_previews() {
+    let mut desk = Desk::with_phone(2);
+    let film = desk.bench.phone().join("DCIM/Camera/film.mp4");
+    fs::File::create(film)
+        .unwrap()
+        .set_len(400_000_000)
+        .unwrap();
+    desk.open();
+    let of_kind = |kind| {
+        let mut shots = desk.view.shots.iter();
+        shots.find(|shot| shot.kind == kind).unwrap().id
+    };
+    let (film, photo) = (of_kind(ShotKind::Video), of_kind(ShotKind::Photo));
+    desk.view
+        .ask(Request::Copy(Copy {
+            shots: vec![film],
+            folder: None,
+            album: None,
+        }))
+        .unwrap();
+
+    desk.view.wait_until("copying the first bytes", |view| {
+        let copying = view.import.as_ref().and_then(|import| import.copying);
+        copying.is_some_and(|copying| copying.done_bytes > 0)
+    });
+    let preview = desk.view.ask(Request::Preview(photo));
+    assert!(matches!(preview, Ok(Response::Previewed(_))), "{preview:?}");
+    desk.view.wait_until("the end of the copy", |view| {
+        view.import.as_ref().unwrap().copying.is_none()
+    });
+    let states = desk.view.shots.iter().map(|shot| &shot.state);
+    assert_eq!(
+        states.filter(|state| **state == ShotState::Copied).count(),
+        1
+    );
+}
+
+#[test]
 fn an_unplugged_phone_ends_the_import_until_it_is_back() {
     let mut desk = Desk::with_phone(3);
     desk.open();

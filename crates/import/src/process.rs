@@ -20,7 +20,7 @@ use crate::drive::Drive;
 use crate::excerpt::Excerpt;
 use crate::iphone::Iphone;
 use crate::shelf::{Placing, Shelf};
-use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile};
+use crate::source::{Error, Extent, Listing, Obstacle, Result, Source, SourceFile};
 
 pub const COMMAND: &str = "import";
 const DEVICES: &str = "/dev";
@@ -47,7 +47,7 @@ pub enum Order {
     List(Scanned),
     Folders(#[serde(with = "blikk_core::raw")] PathBuf),
     Compare(Vec<SourceFile>),
-    Preview(SourceFile),
+    Preview(SourceFile, Extent),
     Fetch(Vec<SourceFile>),
     Place {
         files: Vec<Placing>,
@@ -65,7 +65,7 @@ pub enum Report {
     Listed(Listing),
     Folders(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
     Compared(Vec<Option<Fingerprint>>),
-    Previewed(Excerpt),
+    Previewed(Answer<Excerpt>),
     Fetched(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
     Placed(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
     Failed(Failure),
@@ -189,6 +189,7 @@ fn listen(mut input: impl Read + Send + 'static) -> (Receiver<Order>, Arc<Atomic
 }
 
 struct Reporter<'a, W> {
+    orders: &'a Receiver<Order>,
     output: &'a mut W,
     is_cancelled: &'a AtomicBool,
     last: Instant,
@@ -208,6 +209,28 @@ impl<W: Write> Reporter<'_, W> {
     }
 }
 
+impl<W: Write> Reporter<'_, W> {
+    fn preview(&mut self, source: &mut dyn Source) -> Result<()> {
+        while let Ok(order) = self.orders.try_recv() {
+            let Order::Preview(file, extent) = order else {
+                return Err(Error::Cancelled);
+            };
+            let mut end = None;
+            let excerpt = source.preview(&file, extent).map_err(|error| {
+                let failure = Failure::from(&error);
+                end = Some(error).filter(Error::ends_the_import);
+                failure
+            });
+            frame::write(self.output, &Report::Previewed(excerpt))
+                .map_err(|_lost| Error::Cancelled)?;
+            if let Some(error) = end {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Importer {
     pub(crate) source: Box<dyn Source>,
     pub(crate) shelf: Shelf,
@@ -220,8 +243,9 @@ impl Importer {
         mut output: impl Write,
     ) -> io::Result<()> {
         let (orders, is_cancelled) = listen(input);
-        for order in orders {
+        while let Ok(order) = orders.recv() {
             let mut reporter = Reporter {
+                orders: &orders,
                 output: &mut output,
                 is_cancelled: &is_cancelled,
                 last: Instant::now(),
@@ -253,7 +277,12 @@ impl Importer {
                 .folders(&parent, &mut |found| reporter.progress(found))
                 .map(Report::Folders),
             Order::Compare(files) => self.compare(&files, reporter),
-            Order::Preview(file) => self.source.preview(&file).map(Report::Previewed),
+            Order::Preview(file, extent) => {
+                let excerpt = self.source.preview(&file, extent);
+                Ok(Report::Previewed(
+                    excerpt.map_err(|error| self.explain(&error)),
+                ))
+            }
             Order::Fetch(files) => {
                 let fetched = self.fetch(&files, reporter);
                 if fetched.is_err() {
@@ -298,8 +327,9 @@ impl Importer {
         for file in files {
             let path = self
                 .shelf
-                .fetch(self.source.as_mut(), file, &mut |received| {
-                    reporter.progress(before + received)
+                .fetch(self.source.as_mut(), file, &mut |received, source| {
+                    reporter.progress(before + received)?;
+                    source.map_or(Ok(()), |source| reporter.preview(source))
                 })?;
             fetched.push(path);
             before += file.bytes;
@@ -310,6 +340,11 @@ impl Importer {
 
 type OnProgress<'a> = dyn FnMut(u64) -> ControlFlow<()> + 'a;
 type Answer<T> = std::result::Result<T, Failure>;
+
+pub trait Previews {
+    fn next(&mut self) -> Option<(SourceFile, Extent)>;
+    fn show(&mut self, excerpt: Answer<Excerpt>);
+}
 
 pub struct Remote<R, W> {
     reports: R,
@@ -349,13 +384,13 @@ impl<R: Read, W: Write> Remote<R, W> {
         }
     }
 
-    pub fn preview(&mut self, file: SourceFile) -> Answer<Excerpt> {
-        let order = Order::Preview(file);
+    pub fn preview(&mut self, file: SourceFile, extent: Extent) -> Answer<Excerpt> {
+        let order = Order::Preview(file, extent);
         let Report::Previewed(excerpt) = self.ask(&order, &mut |_| ControlFlow::Continue(()))?
         else {
             return Err(unexpected());
         };
-        Ok(excerpt)
+        excerpt
     }
 
     pub fn list(&mut self, scanned: Scanned, on_progress: &mut OnProgress) -> Answer<Listing> {
@@ -391,11 +426,50 @@ impl<R: Read, W: Write> Remote<R, W> {
         &mut self,
         files: Vec<SourceFile>,
         on_progress: &mut OnProgress,
+        previews: &mut dyn Previews,
     ) -> Answer<Vec<PathBuf>> {
-        let Report::Fetched(files) = self.ask(&Order::Fetch(files), on_progress)? else {
-            return Err(unexpected());
-        };
-        Ok(files)
+        self.send(&Order::Fetch(files))?;
+        let mut fetched = None;
+        let mut is_cancelled = false;
+        let mut asked = 0;
+        loop {
+            match self.receive()? {
+                Report::Progress(bytes) => {
+                    if is_cancelled {
+                        continue;
+                    }
+                    if on_progress(bytes).is_break() {
+                        is_cancelled = true;
+                        self.send(&Order::Cancel)?;
+                        continue;
+                    }
+                    while let Some((file, extent)) = previews.next() {
+                        self.send(&Order::Preview(file, extent))?;
+                        asked += 1;
+                    }
+                }
+                Report::Previewed(excerpt) => {
+                    previews.show(excerpt);
+                    asked -= 1;
+                }
+                Report::Fetched(files) => fetched = Some(Ok(files)),
+                Report::Failed(failure @ (Failure::Cancelled | Failure::Skipped(_))) => {
+                    fetched = Some(Err(failure));
+                }
+                Report::Failed(failure) => return Err(failure),
+                Report::Reached(_)
+                | Report::Opened
+                | Report::Listed(_)
+                | Report::Folders(_)
+                | Report::Compared(_)
+                | Report::Placed(_) => return Err(unexpected()),
+            }
+            if asked == 0
+                && let Some(fetched) = fetched.take()
+            {
+                return fetched;
+            }
+        }
     }
 
     pub fn place(&mut self, files: Vec<Placing>, folder: PathBuf) -> Answer<Vec<PathBuf>> {
@@ -409,24 +483,39 @@ impl<R: Read, W: Write> Remote<R, W> {
     }
 
     fn ask(&mut self, order: &Order, on_progress: &mut OnProgress) -> Answer<Report> {
-        frame::write(&mut self.orders, order).map_err(|error| stopped(&error))?;
+        self.send(order)?;
         self.answer(on_progress)
+    }
+
+    fn send(&mut self, order: &Order) -> Answer<()> {
+        frame::write(&mut self.orders, order).map_err(|error| stopped(&error))
+    }
+
+    fn receive(&mut self) -> Answer<Report> {
+        frame::read(&mut self.reports)
+            .and_then(|report| report.ok_or_else(|| io::ErrorKind::UnexpectedEof.into()))
+            .map_err(|error| stopped(&error))
     }
 
     fn answer(&mut self, on_progress: &mut OnProgress) -> Answer<Report> {
         let mut is_cancelled = false;
         loop {
-            match frame::read(&mut self.reports).map_err(|error| stopped(&error))? {
-                Some(Report::Progress(amount)) => {
+            match self.receive()? {
+                Report::Progress(amount) => {
                     if on_progress(amount).is_break() && !is_cancelled {
                         is_cancelled = true;
-                        frame::write(&mut self.orders, &Order::Cancel)
-                            .map_err(|error| stopped(&error))?;
+                        self.send(&Order::Cancel)?;
                     }
                 }
-                Some(Report::Failed(failure)) => return Err(failure),
-                Some(report) => return Ok(report),
-                None => return Err(stopped(&io::ErrorKind::UnexpectedEof.into())),
+                Report::Failed(failure) => return Err(failure),
+                report @ (Report::Reached(_)
+                | Report::Opened
+                | Report::Listed(_)
+                | Report::Folders(_)
+                | Report::Compared(_)
+                | Report::Previewed(_)
+                | Report::Fetched(_)
+                | Report::Placed(_)) => return Ok(report),
             }
         }
     }

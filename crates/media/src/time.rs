@@ -3,7 +3,7 @@ use std::io::{self, BufRead, Seek};
 use std::time::SystemTime;
 
 use blikk_core::item::LocalTime;
-use exif::{In, Reader, Tag, Value};
+use exif::{Exif, In, Reader, Tag, Value};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::fmt::temporal::Pieces;
@@ -19,12 +19,16 @@ pub fn local_time(time: SystemTime) -> LocalTime {
     Timestamp::try_from(time).map_or(LocalTime(0), here)
 }
 
-pub(crate) fn photographed(reader: &mut (impl BufRead + Seek)) -> Option<LocalTime> {
-    let exif = Reader::new()
+pub(crate) fn tags(reader: &mut (impl BufRead + Seek)) -> Option<Exif> {
+    Reader::new()
         .continue_on_error(true)
         .read_from_container(reader)
         .or_else(|error| error.distill_partial_result(|_| {}))
-        .ok()?;
+        .ok()
+}
+
+pub(crate) fn photographed(reader: &mut (impl BufRead + Seek)) -> Option<LocalTime> {
+    let exif = tags(reader)?;
     [Tag::DateTimeOriginal, Tag::DateTimeDigitized, Tag::DateTime]
         .into_iter()
         .filter_map(|tag| exif.get_field(tag, In::PRIMARY))

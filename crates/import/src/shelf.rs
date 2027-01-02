@@ -14,7 +14,7 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::source::{Error, Result, Source, SourceFile};
+use crate::source::{Error, Moment, Result, Source, SourceFile};
 
 pub const UNFINISHED: &str = ".blikk-import";
 const PART: &str = "blikk-part-";
@@ -46,6 +46,8 @@ pub struct Shelf {
     fetched: HashMap<PathBuf, Fetched>,
     _lock: File,
 }
+
+type OnReceived<'a> = dyn FnMut(u64, Option<&mut dyn Source>) -> Result<()> + 'a;
 
 struct Spot {
     folder: PathBuf,
@@ -108,7 +110,7 @@ impl Shelf {
         &mut self,
         source: &mut dyn Source,
         file: &SourceFile,
-        on_progress: &mut dyn FnMut(u64) -> Result<()>,
+        on_progress: &mut OnReceived<'_>,
     ) -> Result<PathBuf> {
         let (path, target) = self.create_partial(file)?;
         match receive(target, &path, source, file, on_progress) {
@@ -294,18 +296,22 @@ fn receive(
     path: &Path,
     source: &mut dyn Source,
     file: &SourceFile,
-    on_progress: &mut dyn FnMut(u64) -> Result<()>,
+    on_progress: &mut OnReceived<'_>,
 ) -> Result<Hash> {
     let mut hash = Sha256::new();
     let mut received = 0;
-    source.read(file, &mut |bytes| {
+    source.read(file, &mut |moment| {
+        let bytes = match moment {
+            Moment::Bytes(bytes) => bytes,
+            Moment::Pause(source) => return on_progress(received, Some(source)),
+        };
         target.write_all(bytes).map_err(Error::unwritable)?;
         hash.update(bytes);
         received += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         if received > file.bytes {
             return Err(Error::Changed);
         }
-        on_progress(received)
+        on_progress(received, None)
     })?;
     if received != file.bytes {
         return Err(Error::Changed);

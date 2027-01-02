@@ -19,7 +19,9 @@ use plist::Dictionary;
 
 use crate::excerpt::Excerpt;
 use crate::phone::is_name;
-use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile, size, whole};
+use crate::source::{
+    Error, Extent, Listing, Moment, Obstacle, Result, Source, SourceFile, size, whole,
+};
 
 use files::{Files, Kind, Opened};
 use lockdown::{Lockdown, Refusal};
@@ -111,13 +113,12 @@ impl Iphone {
     fn with<T>(
         &mut self,
         file: &SourceFile,
-        act: impl FnOnce(&mut Files, Opened) -> Result<T>,
+        act: impl FnOnce(&mut Self, Opened) -> Result<T>,
     ) -> Result<T> {
-        let files = self.files()?;
-        let opened = files.open(&file.path)?;
-        let result = act(files, opened);
+        let opened = self.files()?.open(&file.path)?;
+        let result = act(self, opened);
         if !matches!(&result, Err(error) if error.ends_the_import()) {
-            files.close(opened)?;
+            self.files()?.close(opened)?;
         }
         result
     }
@@ -201,17 +202,18 @@ impl Source for Iphone {
     fn read(
         &mut self,
         file: &SourceFile,
-        on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+        on_moment: &mut dyn FnMut(Moment<'_>) -> Result<()>,
     ) -> Result<()> {
-        self.with(file, |files, opened| {
+        self.with(file, |phone, opened| {
             loop {
-                let bytes = files.read(opened, u64::MAX)?;
+                let bytes = phone.files()?.read(opened, u64::MAX)?;
                 if bytes.is_empty() {
                     break;
                 }
-                on_bytes(&bytes)?;
+                on_moment(Moment::Bytes(&bytes))?;
+                on_moment(Moment::Pause(phone))?;
             }
-            let now = files.describe(&file.path)?;
+            let now = phone.files()?.describe(&file.path)?;
             if (now.bytes, now.modified) == (file.bytes, file.modified) {
                 Ok(())
             } else {
@@ -221,7 +223,8 @@ impl Source for Iphone {
     }
 
     fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint> {
-        self.with(file, |files, opened| {
+        self.with(file, |phone, opened| {
+            let files = phone.files()?;
             Fingerprint::of(file.bytes, |offset, length| {
                 files.seek(opened, offset)?;
                 let mut sample = Vec::new();
@@ -238,7 +241,7 @@ impl Source for Iphone {
         })
     }
 
-    fn preview(&mut self, file: &SourceFile) -> Result<Excerpt> {
+    fn preview(&mut self, file: &SourceFile, _: Extent) -> Result<Excerpt> {
         if Class::of(&file.path) == Some(Class::Video) {
             let thumbnail = self.thumbnail(&file.path)?;
             return whole(self, &thumbnail);

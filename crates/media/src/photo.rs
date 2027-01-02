@@ -3,10 +3,11 @@ use std::io::{self, BufRead, BufReader, Cursor, Read, Seek};
 use std::path::Path;
 
 use blikk_core::item::Size;
+use exif::{In, Tag};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgb, RgbImage};
 
-use crate::{Known, Result, heif, jpeg, motion, raw, time};
+use crate::{Error, Known, Result, heif, jpeg, motion, raw, time};
 
 enum Format {
     Jpeg,
@@ -16,6 +17,7 @@ enum Format {
 }
 
 const SNIFFED: u64 = 32;
+const SHARP_ENOUGH: u32 = 320;
 const BACKGROUND: u8 = 255;
 
 fn start_of(path: &Path) -> io::Result<Vec<u8>> {
@@ -120,6 +122,26 @@ pub(crate) fn load(path: &Path, edge: Option<u32>) -> Result<RgbImage> {
             Ok(flatten(picture))
         }
     }
+}
+
+pub(crate) fn embedded(path: &Path) -> Result<RgbImage> {
+    let tags = time::tags(&mut BufReader::new(File::open(path)?)).ok_or(Error::NoPicture)?;
+    let number = |tag| {
+        let value = &tags.get_field(tag, In::THUMBNAIL)?.value;
+        usize::try_from(value.get_uint(0)?).ok()
+    };
+    let picture = number(Tag::JPEGInterchangeFormat)
+        .and_then(|start| tags.buf().get(start..))
+        .zip(number(Tag::JPEGInterchangeFormatLength))
+        .and_then(|(rest, length)| rest.get(..length))
+        .ok_or(Error::NoPicture)?;
+    let picture = load_jpeg(Cursor::new(picture), None)?;
+    if picture.width().max(picture.height()) < SHARP_ENOUGH {
+        return Err(Error::NoPicture);
+    }
+    let mut picture = DynamicImage::from(picture);
+    picture.apply_orientation(orientation(Some(tags.buf())));
+    Ok(picture.into_rgb8())
 }
 
 fn orientation(tags: Option<&[u8]>) -> Orientation {

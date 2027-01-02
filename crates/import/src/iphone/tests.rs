@@ -352,16 +352,16 @@ fn the_preview_of_a_video_is_its_largest_thumbnail() {
 
     assert_eq!(files.len(), 4);
     assert_eq!(
-        phone.preview(&files[0]).unwrap(),
+        phone.preview(&files[0], Extent::Enough).unwrap(),
         Excerpt::whole(b"large".to_vec())
     );
-    assert!(phone.preview(&files[1]).is_err());
+    assert!(phone.preview(&files[1], Extent::Enough).is_err());
     assert_eq!(
-        phone.preview(&files[2]).unwrap(),
+        phone.preview(&files[2], Extent::Enough).unwrap(),
         Excerpt::whole(b"photo".to_vec())
     );
     assert_eq!(
-        phone.preview(&files[3]).unwrap(),
+        phone.preview(&files[3], Extent::Enough).unwrap(),
         Excerpt::whole(b"frame".to_vec())
     );
 }

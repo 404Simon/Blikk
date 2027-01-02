@@ -12,7 +12,7 @@ use jiff::tz::TimeZone;
 use proptest::prelude::*;
 use tempfile::TempDir;
 
-use crate::{cr3, draw_thumbnail, extract_motion, inspect, raw};
+use crate::{cr3, draw_from_beginning, draw_thumbnail, extract_motion, inspect, raw};
 
 const TURNED_LEFT: u8 = 6;
 
@@ -243,6 +243,63 @@ fn a_motion_photo_gives_its_clip_back() {
     extract_motion(&path, start, &target).unwrap();
 
     assert_eq!(std::fs::read(target).unwrap(), clip);
+}
+
+fn with_embedded(photo: &[u8], embedded: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(embedded.len()).unwrap();
+    let tags = [
+        b"Exif\0\0II*\0\x08\0\0\0\x01\0".as_slice(),
+        &entry(0x0112, 3, 1, [TURNED_LEFT, 0, 0, 0]),
+        &26_u32.to_le_bytes(),
+        &[2, 0],
+        &entry(0x0201, 4, 1, 56_u32.to_le_bytes()),
+        &entry(0x0202, 4, 1, length.to_le_bytes()),
+        &[0; 4],
+        embedded,
+    ]
+    .concat();
+    with_segment(photo, &tags)
+}
+
+#[test]
+fn the_beginning_of_a_photo_has_a_preview() {
+    let folder = Folder::new();
+    let photo = with_embedded(&jpeg(4000, 3000), &jpeg(500, 375));
+    let path = folder.write("a.jpg", &photo[..20_000]);
+    let target = folder.0.path().join("b.jpg");
+
+    draw_from_beginning(&path, &target).unwrap();
+
+    let drawn = image::open(&target).unwrap().into_rgb8();
+    assert_eq!(drawn.dimensions(), (375, 500));
+    assert!(is_close(*drawn.get_pixel(180, 50), [220, 20, 20]));
+    for photo in [
+        with_embedded(&jpeg(4000, 3000), &jpeg(160, 120)),
+        jpeg(400, 300),
+    ] {
+        let path = folder.write("c.jpg", &photo);
+        assert!(draw_from_beginning(&path, &target).is_err());
+    }
+}
+
+#[test]
+fn the_beginning_of_a_video_has_its_first_frame() {
+    let folder = Folder::new();
+    let film = folder.video("a.mp4", "openh264enc bitrate=20000000 ! h264parse ! mp4mux");
+    let mut beginning = std::fs::read(&film).unwrap();
+    let index = beginning
+        .windows(4)
+        .rposition(|name| name == b"moov")
+        .unwrap();
+    let half = index / 2;
+    beginning[half..index - 4].fill(0);
+    let path = folder.write("b.mp4", &beginning);
+    let target = folder.0.path().join("b.jpg");
+
+    draw_from_beginning(&path, &target).unwrap();
+
+    let drawn = image::open(&target).unwrap().into_rgb8();
+    assert!(is_close(*drawn.get_pixel(160, 90), [255, 0, 0]));
 }
 
 #[test]

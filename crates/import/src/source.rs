@@ -118,6 +118,17 @@ pub enum Obstacle {
     Silent,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Extent {
+    Beginning,
+    Enough,
+}
+
+pub enum Moment<'a> {
+    Bytes(&'a [u8]),
+    Pause(&'a mut dyn Source),
+}
+
 pub trait Source {
     fn reach(&mut self) -> Result<Option<Obstacle>>;
     fn list(
@@ -133,10 +144,10 @@ pub trait Source {
     fn read(
         &mut self,
         file: &SourceFile,
-        on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+        on_moment: &mut dyn FnMut(Moment<'_>) -> Result<()>,
     ) -> Result<()>;
     fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint>;
-    fn preview(&mut self, file: &SourceFile) -> Result<Excerpt>;
+    fn preview(&mut self, file: &SourceFile, extent: Extent) -> Result<Excerpt>;
     fn is_connected(&self) -> bool {
         true
     }
@@ -153,8 +164,10 @@ pub(crate) fn whole(source: &mut dyn Source, file: &SourceFile) -> Result<Excerp
         ));
     }
     let mut content = Vec::new();
-    source.read(file, &mut |bytes| {
-        content.extend(bytes);
+    source.read(file, &mut |moment| {
+        if let Moment::Bytes(bytes) = moment {
+            content.extend(bytes);
+        }
         Ok(())
     })?;
     Ok(Excerpt::whole(content))

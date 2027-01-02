@@ -24,10 +24,10 @@ use tempfile::TempDir;
 use crate::android::{Android, ask_for_storages};
 use crate::excerpt::Excerpt;
 use crate::phone::Connected;
-use crate::process::Address;
+use crate::process::{Address, Failure, Previews};
 use crate::shelf::Placing;
-use crate::source::{Error, Obstacle, Source, SourceFile};
-use crate::tests::{Desk, Library, contents};
+use crate::source::{Error, Extent, Moment, Obstacle, Source, SourceFile};
+use crate::tests::{Desk, Library, NoPreviews, contents};
 
 const TAKEN: Duration = Duration::from_secs(1_700_000_000);
 
@@ -114,8 +114,10 @@ fn list(phone: &mut Android) -> Vec<SourceFile> {
 
 fn read(phone: &mut Android, file: &SourceFile) -> Result<Vec<u8>, Error> {
     let mut content = Vec::new();
-    phone.read(file, &mut |bytes| {
-        content.extend(bytes);
+    phone.read(file, &mut |moment| {
+        if let Moment::Bytes(bytes) = moment {
+            content.extend(bytes);
+        }
         Ok(())
     })?;
     Ok(content)
@@ -265,7 +267,9 @@ fn everything_an_import_does_leaves_the_phone_as_it_was() {
     let files = list(&mut phone);
     assert_eq!(files.len(), 2);
     for file in &files {
-        drop(phone.preview(file));
+        for extent in [Extent::Beginning, Extent::Enough] {
+            drop(phone.preview(file, extent));
+        }
         phone.fingerprint(file).unwrap();
         phone
             .read(file, &mut |_| Err(Error::Cancelled))
@@ -285,7 +289,7 @@ fn a_photo_is_found_again_when_the_phone_renumbers_its_files() {
 
     assert_eq!(read(&mut phone, &files[0]).unwrap(), b"sea");
     assert_eq!(
-        phone.preview(&files[0]).unwrap(),
+        phone.preview(&files[0], Extent::Enough).unwrap(),
         Excerpt::whole(b"sea".to_vec())
     );
 }
@@ -438,7 +442,7 @@ fn the_preview_of_a_large_video_is_a_part_of_it() {
     let files = list(&mut phone);
     let preview = tempfile::NamedTempFile::new().unwrap();
 
-    let excerpt = phone.preview(&files[0]).unwrap();
+    let excerpt = phone.preview(&files[0], Extent::Enough).unwrap();
     excerpt.write_to(preview.as_file()).unwrap();
 
     let drawn = fs::read(preview).unwrap();
@@ -446,6 +450,110 @@ fn the_preview_of_a_large_video_is_a_part_of_it() {
     assert!(drawn.starts_with(&film[..1_000_000]));
     assert!(drawn.ends_with(&film[film.len() - 12..]));
     assert_ne!(drawn, film);
+}
+
+#[test]
+fn the_beginning_of_a_photo_is_enough_to_ask_for() {
+    let photo: Vec<u8> = (0..=u8::MAX).cycle().take(3_000_000).collect();
+    let emulated = Emulated::new(
+        "beginning",
+        &[("DCIM/a.jpg", &photo), ("DCIM/b.jpg", b"sea")],
+    );
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+
+    for (file, expected) in files.iter().zip([&photo[..128 * 1024], b"sea"]) {
+        let excerpt = phone.preview(file, Extent::Beginning).unwrap();
+        assert_eq!(excerpt, Excerpt::whole(expected.to_vec()));
+    }
+}
+
+struct Curious {
+    waiting: Option<SourceFile>,
+    seen: Vec<Excerpt>,
+}
+
+impl Previews for Curious {
+    fn next(&mut self) -> Option<(SourceFile, Extent)> {
+        Some((self.waiting.take()?, Extent::Enough))
+    }
+
+    fn show(&mut self, excerpt: Result<Excerpt, Failure>) {
+        self.seen.push(excerpt.unwrap());
+    }
+}
+
+#[test]
+fn a_preview_does_not_wait_for_a_large_copy() {
+    let film: Vec<u8> = (0..=u8::MAX).cycle().take(60_000_000).collect();
+    let emulated = Emulated::new(
+        "meanwhile",
+        &[("DCIM/a.mp4", &film), ("DCIM/b.jpg", b"sea")],
+    );
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+    let mut copied = Vec::<u8>::new();
+    let mut seen_after = None;
+
+    phone
+        .read(&files[0], &mut |moment| {
+            match moment {
+                Moment::Bytes(bytes) => copied.extend(bytes),
+                Moment::Pause(phone) if seen_after.is_none() => {
+                    let preview = phone.preview(&files[1], Extent::Enough)?;
+                    assert_eq!(preview, Excerpt::whole(b"sea".to_vec()));
+                    seen_after = Some(copied.len());
+                }
+                Moment::Pause(_) => {}
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    assert!(seen_after.unwrap() < film.len() / 2);
+    assert!(copied == film, "the copy is damaged");
+}
+
+#[test]
+fn previews_are_answered_during_and_right_after_a_copy() {
+    let film = vec![7; 60_000_000];
+    for (name, size) in [("during", film.len()), ("after", 10)] {
+        let emulated = Emulated::new(
+            name,
+            &[("DCIM/a.mp4", &film[..size]), ("DCIM/b.jpg", b"sea")],
+        );
+        let library = Library::with(&[]);
+        let address = Address::Android {
+            location: emulated.location,
+        };
+        let mut desk = Desk::at(address, &library);
+        let on_progress = &mut |_| ControlFlow::Continue(());
+        desk.remote()
+            .reach(&mut |_| ControlFlow::Break(()))
+            .unwrap();
+        let mut files = desk.remote().list(usual(), on_progress).unwrap().files;
+        files.sort_by(|one, other| one.path.cmp(&other.path));
+        let mut curious = Curious {
+            waiting: files.pop(),
+            seen: Vec::new(),
+        };
+
+        let fetched = desk
+            .remote()
+            .fetch(files, on_progress, &mut curious)
+            .unwrap();
+
+        assert_eq!(
+            fs::metadata(&fetched[0]).unwrap().len(),
+            u64::try_from(size).unwrap()
+        );
+        assert_eq!(
+            curious.seen.len() + usize::from(curious.waiting.is_some()),
+            1
+        );
+        assert!(size == 10 || curious.waiting.is_none());
+        desk.close();
+    }
 }
 
 #[test]
@@ -562,10 +670,15 @@ fn a_phone_is_imported_by_a_confined_process() {
     desk.remote().reach(on_obstacle).unwrap();
     let files = desk.remote().list(usual(), on_progress).unwrap().files;
     assert_eq!(
-        desk.remote().preview(files[0].clone()).unwrap(),
+        desk.remote()
+            .preview(files[0].clone(), Extent::Enough)
+            .unwrap(),
         Excerpt::whole(b"sea".to_vec())
     );
-    let fetched = desk.remote().fetch(files, on_progress).unwrap();
+    let fetched = desk
+        .remote()
+        .fetch(files, on_progress, &mut NoPreviews)
+        .unwrap();
     let placing = Placing {
         fetched: fetched[0].clone(),
         name: "a.jpg".into(),

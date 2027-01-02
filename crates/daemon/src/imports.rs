@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
@@ -19,9 +19,9 @@ use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Event};
 use blikk_core::scanned::Scanned;
 use blikk_import::excerpt::Excerpt;
-use blikk_import::process::{self, Address, Failure, Fault, Opening, Remote};
+use blikk_import::process::{self, Address, Failure, Fault, Opening, Previews, Remote};
 use blikk_import::shelf::Placing;
-use blikk_import::source::{Obstacle, SourceFile};
+use blikk_import::source::{Extent, Obstacle, SourceFile};
 use blikk_library::class::Class;
 use blikk_library::imports::{self, Candidate, Copied, Queued};
 use blikk_library::reconcile::Known;
@@ -56,7 +56,7 @@ pub(crate) struct Session {
     is_watched: AtomicBool,
     listed: Mutex<Option<Arc<Listed>>>,
     importer: Mutex<Option<Child>>,
-    previews: Mutex<Vec<Wanted<SourceFile, Excerpt>>>,
+    previews: Mutex<Vec<WantedPreview>>,
     folders: Mutex<Vec<Wanted<PathBuf, Vec<PathBuf>>>>,
 }
 
@@ -74,6 +74,27 @@ impl<Q, A> Wanted<Q, A> {
         };
         drop(self.answer.send(found));
         end
+    }
+}
+
+type WantedPreview = Wanted<(SourceFile, Extent), Excerpt>;
+
+struct Meanwhile<'a> {
+    session: &'a Session,
+    asked: VecDeque<Sender<Result<Excerpt, Failure>>>,
+}
+
+impl Previews for Meanwhile<'_> {
+    fn next(&mut self) -> Option<(SourceFile, Extent)> {
+        let Wanted { what, answer } = self.session.next(&self.session.previews)?;
+        self.asked.push_back(answer);
+        Some(what)
+    }
+
+    fn show(&mut self, excerpt: Result<Excerpt, Failure>) {
+        if let Some(answer) = self.asked.pop_front() {
+            drop(answer.send(excerpt));
+        }
     }
 }
 
@@ -210,7 +231,7 @@ impl Session {
                 continue;
             }
             if let Some(wanted) = self.next(&self.previews) {
-                wanted.satisfy(|file| importer.preview(file))?;
+                wanted.satisfy(|(file, extent)| importer.preview(file, extent))?;
                 continue;
             }
             match hub.next_step(self)? {
@@ -416,7 +437,11 @@ impl Session {
         before: u64,
         has_stopped: &dyn Fn() -> bool,
     ) -> Result<Option<Vec<Copied>>, Failure> {
-        let fetched = importer.fetch(files.to_vec(), &mut |bytes| {
+        let previews = &mut Meanwhile {
+            session: self,
+            asked: VecDeque::new(),
+        };
+        let on_progress = &mut |bytes| {
             hub.change_import(self, |import| {
                 if let Some(copying) = &mut import.copying
                     && !has_stopped()
@@ -425,7 +450,8 @@ impl Session {
                 }
             });
             unless(has_stopped())
-        })?;
+        };
+        let fetched = importer.fetch(files.to_vec(), on_progress, previews)?;
         if has_stopped() {
             return Ok(None);
         }
@@ -732,22 +758,41 @@ impl Hub {
                 file: root.join(&lead.path),
                 target,
             }),
-            Address::Android { .. } | Address::Iphone { .. } => {
-                let excerpt = self.fetch_preview(&session, lead)?;
-                let file = tempfile::Builder::new()
-                    .suffix(&preview_extension(&listed.address, lead))
-                    .tempfile_in(&folder)?;
-                excerpt.write_to(file.as_file())?;
-                self.perform(Task::Draw {
-                    file: file.path().to_owned(),
-                    target,
-                })
+            Address::Android { .. } => {
+                let suffix = preview_extension(&listed.address, lead);
+                match self.draw_part(&session, lead, Extent::Beginning, &suffix, &target) {
+                    Err(Error::Unreadable(_)) => {
+                        self.draw_part(&session, lead, Extent::Enough, &suffix, &target)
+                    }
+                    drawn => drawn,
+                }
+            }
+            Address::Iphone { .. } => {
+                let suffix = preview_extension(&listed.address, lead);
+                self.draw_part(&session, lead, Extent::Enough, &suffix, &target)
             }
         })
     }
 
-    fn fetch_preview(&self, session: &Arc<Session>, file: &SourceFile) -> Result<Excerpt, Error> {
-        self.want(session, &session.previews, file.clone())
+    fn draw_part(
+        &self,
+        session: &Arc<Session>,
+        file: &SourceFile,
+        extent: Extent,
+        suffix: &OsStr,
+        target: &Path,
+    ) -> Result<(), Error> {
+        let excerpt = self.want(session, &session.previews, (file.clone(), extent))?;
+        let folder = self.paths.cache.join(cache::IMPORT);
+        let part = tempfile::Builder::new()
+            .suffix(suffix)
+            .tempfile_in(folder)?;
+        excerpt.write_to(part.as_file())?;
+        let (file, target) = (part.path().to_owned(), target.to_owned());
+        self.perform(match extent {
+            Extent::Beginning => Task::DrawFromBeginning { file, target },
+            Extent::Enough => Task::Draw { file, target },
+        })
     }
 
     fn want<Q, A>(

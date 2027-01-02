@@ -18,8 +18,8 @@ use futures_util::future::{Either, select};
 use jiff::civil;
 use jiff::tz::TimeZone;
 use mtp_rs::mtp::{
-    ByteRange, DateTime, Error as MtpError, FileDownload, HotplugEvent, ListingItem, MtpDevice,
-    MtpDeviceInfo, ObjectHandle, ObjectInfo, Storage, watch_devices,
+    ByteRange, DateTime, DownloadPacing, Error as MtpError, FileDownload, HotplugEvent,
+    ListingItem, MtpDevice, MtpDeviceInfo, ObjectHandle, ObjectInfo, Storage, watch_devices,
 };
 
 #[cfg(feature = "emulator")]
@@ -27,10 +27,14 @@ use crate::emulator;
 use crate::excerpt::Excerpt;
 use crate::phone::{Connected, OnChange, is_name};
 use crate::process::Address;
-use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile, size, whole};
+use crate::source::{
+    Error, Extent, Listing, Moment, Obstacle, Result, Source, SourceFile, size, whole,
+};
 
 const APPLE: u16 = 0x05ac;
 const SECOND: i64 = 1_000_000_000;
+const LARGEST_HEADER: u64 = 128 * 1024;
+const WINDOW: DownloadPacing = DownloadPacing::MaxCancelDelay(Duration::from_millis(500));
 const CANCEL_WITHIN: Duration = Duration::from_secs(5);
 const ANSWER_WITHIN: Duration = Duration::from_secs(2);
 const NOTICED_WITHIN: Duration = Duration::from_millis(500);
@@ -272,6 +276,20 @@ impl Android {
         self.objects.insert(file.path.clone(), object);
         result
     }
+
+    fn receive(
+        &mut self,
+        download: &mut FileDownload,
+        on_moment: &mut dyn FnMut(Moment<'_>) -> Result<()>,
+    ) -> Result<()> {
+        while let Some(bytes) = block_on(download.next_chunk()) {
+            on_moment(Moment::Bytes(&bytes.map_err(explain)?))?;
+            if !download.holds_session() {
+                on_moment(Moment::Pause(self))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 struct Children {
@@ -396,16 +414,16 @@ impl Source for Android {
     fn read(
         &mut self,
         file: &SourceFile,
-        on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+        on_moment: &mut dyn FnMut(Moment<'_>) -> Result<()>,
     ) -> Result<()> {
         let mut download = self.with(file, |storage, handle| {
-            block_on(storage.download(handle, ByteRange::Full))
+            block_on(storage.download_with_pacing(handle, ByteRange::Full, WINDOW))
         })?;
         let modified = download.modified().and_then(nanoseconds);
         let is_same =
             download.size() == file.bytes && (file.modified.is_none() || file.modified == modified);
         let result = if is_same {
-            receive(&mut download, on_bytes)
+            self.receive(&mut download, on_moment)
         } else {
             Err(Error::Changed)
         };
@@ -431,15 +449,21 @@ impl Source for Android {
         })
     }
 
-    fn preview(&mut self, file: &SourceFile) -> Result<Excerpt> {
-        if Class::of(&file.path) == Some(Class::Video) {
-            return Excerpt::of_video(file.bytes, |offset, length| {
-                self.with(file, |storage, handle| {
-                    read_part(storage, handle, offset, length)
-                })
-            });
+    fn preview(&mut self, file: &SourceFile, extent: Extent) -> Result<Excerpt> {
+        let is_video = Class::of(&file.path) == Some(Class::Video);
+        if !is_video && extent == Extent::Enough {
+            return whole(self, file);
         }
-        whole(self, file)
+        let mut read = |offset, length| {
+            self.with(file, |storage, handle| {
+                read_part(storage, handle, offset, length)
+            })
+        };
+        if is_video {
+            Excerpt::of_video(file.bytes, extent, read)
+        } else {
+            read(0, file.bytes.min(LARGEST_HEADER)).map(Excerpt::whole)
+        }
     }
 
     fn is_connected(&self) -> bool {
@@ -469,16 +493,6 @@ fn read_part(
         part.extend(bytes);
     }
     Ok(part)
-}
-
-fn receive(
-    download: &mut FileDownload,
-    on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
-) -> Result<()> {
-    while let Some(bytes) = block_on(download.next_chunk()) {
-        on_bytes(&bytes.map_err(explain)?)?;
-    }
-    Ok(())
 }
 
 fn nanoseconds(time: DateTime) -> Option<i64> {

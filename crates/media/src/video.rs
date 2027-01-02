@@ -31,9 +31,13 @@ pub(crate) fn inspect(path: &Path) -> Result<Known> {
 
 pub(crate) fn poster(path: &Path) -> Result<RgbImage> {
     match early_frame(path) {
-        Err(error) if !matches!(error, Error::MissingCodec) => Player::open(path)?.frame(),
+        Err(error) if !matches!(error, Error::MissingCodec) => first_frame(path),
         frame => frame,
     }
+}
+
+pub(crate) fn first_frame(path: &Path) -> Result<RgbImage> {
+    Player::open(path)?.frame()
 }
 
 fn early_frame(path: &Path) -> Result<RgbImage> {

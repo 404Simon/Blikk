@@ -3,9 +3,10 @@ use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
-use crate::source::{Error, Result, size};
+use crate::source::{Error, Extent, Result, size};
 
-const BEGINNING: u64 = 16 * 1024 * 1024;
+const FIRST_PICTURE: u64 = 6 * 1024 * 1024;
+const FIRST_SECONDS: u64 = 16 * 1024 * 1024;
 const LARGEST_INDEX: u64 = 64 * 1024 * 1024;
 const MOST_BOXES: usize = 16;
 const HEADER: u64 = 16;
@@ -32,10 +33,15 @@ impl Excerpt {
 
     pub(crate) fn of_video(
         bytes: u64,
+        extent: Extent,
         mut read: impl FnMut(u64, u64) -> Result<Vec<u8>>,
     ) -> Result<Self> {
         let mut take = |at, length| read(at, length).map(|content| Part { at, content });
-        let mut parts = vec![take(0, bytes.min(BEGINNING))?];
+        let beginning = match extent {
+            Extent::Beginning => FIRST_PICTURE,
+            Extent::Enough => FIRST_SECONDS,
+        };
+        let mut parts = vec![take(0, bytes.min(beginning))?];
         let mut at = 0;
         for _ in 0..MOST_BOXES {
             let header = take(at, HEADER.min(bytes - at))?;
@@ -47,7 +53,7 @@ impl Excerpt {
             };
             parts.push(header);
             if kind == *b"moov" {
-                if end > BEGINNING {
+                if end > beginning {
                     if length > LARGEST_INDEX {
                         return Err(Error::Unreadable("its index is too large".to_owned()));
                     }
@@ -101,7 +107,7 @@ mod tests {
 
     fn shorten(film: &[u8]) -> (Vec<u8>, u64) {
         let mut taken = 0;
-        let excerpt = Excerpt::of_video(size(film), |at, length| {
+        let excerpt = Excerpt::of_video(size(film), Extent::Enough, |at, length| {
             taken += length;
             let at = usize::try_from(at).unwrap();
             Ok(film[at..at + usize::try_from(length).unwrap()].to_vec())

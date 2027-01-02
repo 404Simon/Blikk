@@ -90,9 +90,22 @@ pub fn draw_thumbnail(path: &Path, target: &Path) -> Result<()> {
     } else {
         photo::load(path, Some(THUMBNAIL_EDGE))?
     };
-    let Size { width, height } = fit(&picture, THUMBNAIL_EDGE);
+    save_thumbnail(&picture, target)
+}
+
+pub fn draw_from_beginning(path: &Path, target: &Path) -> Result<()> {
+    let picture = if is_video(path) {
+        video::first_frame(path)?
+    } else {
+        photo::embedded(path)?
+    };
+    save_thumbnail(&picture, target)
+}
+
+fn save_thumbnail(picture: &RgbImage, target: &Path) -> Result<()> {
+    let Size { width, height } = fit(picture, THUMBNAIL_EDGE);
     save(
-        &image::imageops::thumbnail(&picture, width, height),
+        &image::imageops::thumbnail(picture, width, height),
         THUMBNAIL_QUALITY,
         target,
     )
