@@ -7,6 +7,7 @@ use crate::film;
 use crate::source::{Error, Result, size};
 
 const FIRST_PICTURE: u64 = 6 * 1024 * 1024;
+const LARGEST_FRAME: u64 = 16 * 1024 * 1024;
 const FIRST_SECONDS: u64 = 16 * 1024 * 1024;
 const LARGEST_INDEX: u64 = 64 * 1024 * 1024;
 const MOST_BOXES: usize = 16;
@@ -47,6 +48,7 @@ impl Excerpt {
         let index = parts.last().map(|index| index.content.as_slice());
         let frame = index
             .and_then(film::first_frame)
+            .filter(|(_, length)| *length <= LARGEST_FRAME)
             .filter(|(at, length)| at.checked_add(*length).is_some_and(|end| end <= bytes));
         let (at, length) = frame.unwrap_or_else(|| (0, bytes.min(FIRST_PICTURE)));
         parts.push(take(&mut read, at, length)?);
@@ -218,10 +220,16 @@ mod tests {
                 part(*b"stco", &numbers(&[0, 1, 50])),
             ),
             index(b"vmhd", &numbers(&[0, 0, 1, 900]), beyond),
+            index(
+                b"vmhd",
+                &numbers(&[0, 0, 1, 17 * 1024 * 1024]),
+                part(*b"stco", &numbers(&[0, 1, 50])),
+            ),
         ] {
             let film = filmed(video);
-            let (content, _) =
+            let (content, taken) =
                 shorten_with(&film, |bytes, read| Excerpt::of_first_frame(bytes, read));
+            assert!(taken < 7 * 1024 * 1024, "{taken}");
             assert!(content[..6 * 1024 * 1024] == film[..6 * 1024 * 1024]);
         }
     }
