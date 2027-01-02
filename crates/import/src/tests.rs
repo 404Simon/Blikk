@@ -146,7 +146,7 @@ impl Library {
     }
 
     fn import(&self, phone: &mut Fake, folder: &str, twins: &[&str]) -> Result<Vec<PathBuf>> {
-        let mut importer = Shelf::open(self.0.path())?;
+        let mut importer = Shelf::open(self.0.path(), Duration::ZERO)?;
         let files: Vec<_> = phone.files.keys().cloned().collect();
         let mut placing = Vec::new();
         for path in files.iter().rev() {
@@ -285,7 +285,7 @@ fn a_file_that_grew_or_shrank_is_refused() {
         let mut file = phone.file(Path::new("a.jpg"));
         file.bytes = listed;
 
-        let mut shelf = Shelf::open(library.0.path()).unwrap();
+        let mut shelf = Shelf::open(library.0.path(), Duration::ZERO).unwrap();
         let fetched = shelf.fetch(&mut phone, &file, &mut |_, _| Ok(()));
 
         assert!(matches!(fetched, Err(Error::Changed)));
@@ -300,7 +300,7 @@ fn leftovers_of_a_killed_import_are_removed_and_nothing_else() {
     let photo = format!("{UNFINISHED}/123.jpg");
     let library = Library::with(&[(&notes, "mine"), (&photo, "mine"), (&partial, "half")]);
 
-    Shelf::open(library.0.path()).unwrap();
+    Shelf::open(library.0.path(), Duration::ZERO).unwrap();
 
     assert_eq!(
         library.contents(),
@@ -365,7 +365,7 @@ fn a_foreign_file_in_the_way_of_a_copy_is_left_alone() {
 fn only_files_that_were_just_copied_can_be_placed() {
     let notes = format!("{UNFINISHED}/notes.txt");
     let library = Library::with(&[(&notes, "mine")]);
-    let mut shelf = Shelf::open(library.0.path()).unwrap();
+    let mut shelf = Shelf::open(library.0.path(), Duration::ZERO).unwrap();
     let placing = Placing {
         fetched: library.0.path().join(&notes),
         name: "a.jpg".into(),
@@ -389,7 +389,7 @@ fn a_file_that_was_replaced_on_the_card_is_refused() {
         .set_modified(SystemTime::UNIX_EPOCH + TAKEN)
         .unwrap();
 
-    let mut shelf = Shelf::open(library.0.path()).unwrap();
+    let mut shelf = Shelf::open(library.0.path(), Duration::ZERO).unwrap();
     let fetched = shelf.fetch(&mut drive, &listed.files[0], &mut |_, _| Ok(()));
 
     assert!(matches!(fetched, Err(Error::Changed)));
@@ -399,9 +399,25 @@ fn a_file_that_was_replaced_on_the_card_is_refused() {
 #[test]
 fn two_imports_into_one_library_do_not_mix() {
     let library = Library::with(&[]);
-    let _first = Shelf::open(library.0.path()).unwrap();
+    let _first = Shelf::open(library.0.path(), Duration::ZERO).unwrap();
 
-    assert!(matches!(Shelf::open(library.0.path()), Err(Error::Busy)));
+    assert!(matches!(
+        Shelf::open(library.0.path(), Duration::ZERO),
+        Err(Error::Busy)
+    ));
+}
+
+#[test]
+fn an_import_waits_until_the_last_one_has_ended() {
+    let library = Library::with(&[]);
+    let ending = Shelf::open(library.0.path(), Duration::ZERO).unwrap();
+    let end = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(ending);
+    });
+
+    Shelf::open(library.0.path(), Duration::from_secs(10)).unwrap();
+    end.join().unwrap();
 }
 
 #[test]
@@ -671,7 +687,7 @@ proptest! {
 #[test]
 fn a_locked_phone_is_waited_for() {
     let library = Library::with(&[]);
-    let shelf = Shelf::open(library.0.path()).unwrap();
+    let shelf = Shelf::open(library.0.path(), Duration::ZERO).unwrap();
     let (ours, theirs) = UnixStream::pair().unwrap();
     let output = theirs.try_clone().unwrap();
     let process = thread::spawn(move || {

@@ -25,6 +25,7 @@ use crate::source::{Error, Extent, Listing, Obstacle, Result, Source, SourceFile
 pub const COMMAND: &str = "import";
 const DEVICES: &str = "/dev";
 const ASK_AGAIN_AFTER: Duration = Duration::from_millis(500);
+const LAST_IMPORT_ENDS_WITHIN: Duration = Duration::from_secs(10);
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,7 +162,7 @@ fn open(opening: &Opening) -> Result<Importer> {
     }
     Ok(Importer {
         source,
-        shelf: Shelf::open(&opening.library)?,
+        shelf: Shelf::open(&opening.library, LAST_IMPORT_ENDS_WITHIN)?,
     })
 }
 

@@ -8,6 +8,8 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, FileTimes};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use rustix::fs::{Advice, AtFlags, CWD, RenameFlags, fadvise, linkat, renameat_with};
 use rustix::io::Errno;
@@ -21,6 +23,8 @@ const PART: &str = "blikk-part-";
 const CHUNK: usize = 1024 * 1024;
 const LONGEST_NAME: usize = 255;
 const MOST_NAMES: usize = 10_000;
+
+const TRY_AGAIN_AFTER: Duration = Duration::from_millis(20);
 
 type Hash = [u8; 32];
 
@@ -72,13 +76,10 @@ impl Shelf {
         }
     }
 
-    pub fn open(root: &Path) -> Result<Self> {
+    pub fn open(root: &Path, patience: Duration) -> Result<Self> {
         let unfinished = Self::prepare(root)?;
         let lock = File::open(&unfinished).map_err(Error::unwritable)?;
-        lock.try_lock().map_err(|error| match error {
-            fs::TryLockError::WouldBlock => Error::Busy,
-            fs::TryLockError::Error(error) => Error::unwritable(error),
-        })?;
+        wait_for(&lock, patience)?;
         let shelf = Self {
             root: root.to_owned(),
             unfinished,
@@ -235,6 +236,20 @@ impl Shelf {
             self.fetched.remove(&file.fetched);
         }
         Ok(())
+    }
+}
+
+fn wait_for(lock: &File, patience: Duration) -> Result<()> {
+    let started = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() < patience => {
+                thread::sleep(TRY_AGAIN_AFTER);
+            }
+            Err(fs::TryLockError::WouldBlock) => return Err(Error::Busy),
+            Err(fs::TryLockError::Error(error)) => return Err(Error::unwritable(error)),
+        }
     }
 }
 
