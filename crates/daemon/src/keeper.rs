@@ -210,7 +210,8 @@ impl Keeper {
     }
 
     fn work(&self, visit: &Visit) -> Next {
-        let all = self.unfinished();
+        let mut left = self.unfinished();
+        let mut all = left;
         let started = Instant::now();
         let mut touched = Scopes::default();
         while let Ok(signal) = self.signals.try_recv() {
@@ -220,7 +221,13 @@ impl Keeper {
         }
         while touched.is_empty() {
             match self.advance(visit) {
-                Ok(true) => self.report(all),
+                Ok(true) => {
+                    let now = self.unfinished();
+                    all = all.with_new(left, now);
+                    left = now;
+                    let progress = all.progress(left);
+                    self.hub.set_progress(self.library.id, Some(progress));
+                }
                 Ok(false) => break,
                 Err(error) => {
                     tracing::error!("could not read {}: {error}", self.library.name);
@@ -303,11 +310,6 @@ impl Keeper {
             .unfinished(self.library.id)
             .inspect_err(|error| tracing::error!("{error}"))
             .unwrap_or_default()
-    }
-
-    fn report(&self, all: Unfinished) {
-        let progress = all.progress(self.unfinished());
-        self.hub.set_progress(self.library.id, Some(progress));
     }
 
     fn advance(&self, visit: &Visit) -> Result<bool, Error> {

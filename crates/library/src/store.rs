@@ -65,6 +65,14 @@ pub struct Unfinished {
 }
 
 impl Unfinished {
+    #[must_use]
+    pub const fn with_new(self, before: Self, now: Self) -> Self {
+        Self {
+            files: self.files + now.files.saturating_sub(before.files),
+            steps: self.steps + now.steps.saturating_sub(before.steps),
+        }
+    }
+
     pub fn progress(self, left: Self) -> Progress {
         let total = self.files.max(left.files);
         let steps = self.steps.max(left.steps);

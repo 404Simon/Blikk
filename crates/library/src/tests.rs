@@ -588,6 +588,25 @@ fn a_file_counts_once_although_it_is_read_and_drawn() {
     assert_eq!(progress(&bench), done(4));
 }
 
+#[test]
+fn files_that_arrive_while_others_are_read_do_not_turn_the_progress_back() {
+    let mut bench = Bench::new();
+    for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+        bench.write(name, name);
+    }
+    bench.scan();
+    let all = bench.store.unfinished(bench.library).unwrap();
+    bench.inspect(4);
+    let read = bench.store.unfinished(bench.library).unwrap();
+    assert_eq!(all.progress(read), Progress { done: 2, total: 4 });
+
+    bench.write("e.jpg", "later");
+    bench.scan();
+    let left = bench.store.unfinished(bench.library).unwrap();
+    let progress = all.with_new(read, left).progress(left);
+    assert_eq!(progress, Progress { done: 2, total: 5 });
+}
+
 fn folders(bench: &Bench, folder: &str) -> Vec<(String, u64)> {
     let contents = bench.store.browse(bench.library, Path::new(folder));
     let folders = contents.unwrap().folders.into_iter();
