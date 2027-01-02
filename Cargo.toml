@@ -80,8 +80,8 @@ plist = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "2dbe6988f741a8a01e54ca6025c3693b7d9f1951", features = ["native-file-dialog"] }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "2dbe6988f741a8a01e54ca6025c3693b7d9f1951", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "26c526a09936743457cdbff4c0e137e5aa0857ed", features = ["native-file-dialog"] }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "26c526a09936743457cdbff4c0e137e5aa0857ed", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustix = { version = "1", features = ["event", "fs", "process", "thread"] }

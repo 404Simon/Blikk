@@ -213,12 +213,12 @@ impl Bench {
         self.tell(Event::NewDrives(drives));
     }
 
-    pub(super) fn video(&self) -> PathBuf {
+    pub(super) fn video(&self, turn: u32) -> PathBuf {
         gstreamer::init().unwrap();
         let path = self.folder.path().join("video.mov");
         let pipeline = gstreamer::parse::launch(&format!(
             "videotestsrc num-buffers=3 ! video/x-raw,width=64,height=48,framerate=1/1
-             ! jpegenc ! qtmux ! filesink location=\"{}\"",
+             ! jpegenc ! taginject tags=image-orientation=rotate-{turn} ! qtmux ! filesink location=\"{}\"",
             path.display()
         ))
         .unwrap();

@@ -30,10 +30,14 @@ fn viewing(photo: &str) -> Bench {
 }
 
 fn playing() -> Bench {
+    playing_turned(0)
+}
+
+fn playing_turned(turn: u32) -> Bench {
     let mut items = photos(1, 1);
     items[0].kind = Kind::Video { milliseconds: 3000 };
     let mut bench = Bench::new(USUAL, snapshot(items));
-    let file = bench.video();
+    let file = bench.video(turn);
     bench.click("photo-1");
     bench.request();
     bench.answer(Ok(Response::Opened(opened(&file))));
@@ -67,6 +71,17 @@ fn a_video_plays_on_its_own_and_pauses() {
 }
 
 #[test]
+fn a_video_filmed_upright_plays_upright() {
+    for (turn, size) in [(0, (64, 48)), (90, (48, 64)), (270, (48, 64))] {
+        let mut bench = playing_turned(turn);
+        bench.wait_seconds(0.5);
+        let viewer = bench.rt.state.viewer.as_ref().unwrap();
+        let player = &viewer.clip.as_ref().unwrap().player;
+        assert_eq!(player.natural_size(), Some(size), "{turn}");
+    }
+}
+
+#[test]
 fn the_controls_stay_while_a_slider_is_held() {
     let mut bench = playing();
     bench.click("play");
@@ -93,7 +108,7 @@ fn sound_stays_off_for_the_next_video() {
     bench.press(Key::Escape);
     bench.click("photo-1");
     bench.request();
-    let file = bench.video();
+    let file = bench.video(0);
     bench.answer(Ok(Response::Opened(opened(&file))));
 
     assert!(is_muted(&bench));

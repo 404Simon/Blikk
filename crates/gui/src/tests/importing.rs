@@ -976,7 +976,7 @@ fn a_shot_that_is_left_is_not_loaded_any_further() {
 #[test]
 fn a_video_on_a_phone_plays_once_it_is_there() {
     let mut bench = listed();
-    let file = bench.video();
+    let file = bench.video(0);
     view(&mut bench, 2);
     bench.answer(Ok(shot_opened(&file, None)));
 
