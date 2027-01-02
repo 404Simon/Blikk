@@ -299,7 +299,7 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
             match source.device {
                 Device::Iphone { .. } => "If it asks whether to trust this computer, tap “Trust”.",
                 Device::Android { .. } | Device::Drive { .. } => {
-                    "If it is unlocked, tap its USB notification and choose “File transfer”."
+                    "If it is unlocked, tap its USB notification and choose “File transfer”. If that does not help, connect it again."
                 }
             },
         ),
@@ -321,11 +321,16 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
         ),
         Stage::Failed(reason) => {
             let again = source.clone();
-            message(p, Icon::Warning, "The import stopped", &sentence(reason)).child(
+            let mut sources = s.importing.sources.iter();
+            let action = if sources.any(|other| other.device == source.device) {
                 button(p, "try-again", "Try again", Look::Primary)
-                    .mt(12.0)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.import_from(again.clone(), tx)),
-            )
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.import_from(again.clone(), tx))
+            } else {
+                button(p, "connect-again", "Connect it again", Look::Primary)
+                    .on_press(|s: &mut State, tx: &mut Tx| s.go_to(Route::Connect, tx))
+            };
+            message(p, Icon::Warning, "The import stopped", &sentence(reason))
+                .child(action.mt(12.0))
         }
     }
 }

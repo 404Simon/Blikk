@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem;
 use std::path::PathBuf;
 
 use blikk_core::import::{Device, Import, Shot, ShotId, ShotState, Source, Stage};
@@ -133,6 +134,25 @@ impl State {
             .iter()
             .filter(|library| library.presence == Presence::Online && !is_on(library, device))
             .collect()
+    }
+
+    pub(crate) fn set_sources(&mut self, sources: Vec<Source>, tx: &mut Tx) {
+        let before = mem::replace(&mut self.importing.sources, sources);
+        let arrived = self.importing.sources.iter().find(|source| {
+            let is_new = before.iter().all(|known| known.device != source.device);
+            is_new && self.is_waiting_for(source)
+        });
+        if let Some(source) = arrived.cloned() {
+            self.import_from(source, tx);
+        }
+    }
+
+    fn is_waiting_for(&self, source: &Source) -> bool {
+        let import = self.importing.import.as_ref();
+        let has_lost_it = import.is_some_and(|import| {
+            matches!(import.stage, Stage::Failed(_)) && import.source.device == source.device
+        });
+        self.route == Route::Connect || (self.route == Route::Import && has_lost_it)
     }
 
     pub(crate) fn import_from(&mut self, source: Source, tx: &mut Tx) {

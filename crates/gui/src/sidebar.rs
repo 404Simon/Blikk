@@ -37,7 +37,6 @@ pub(crate) fn view(scene: &Scene) -> El {
     let divider = || (!is_open).then(|| el().w_full().h(1.0).my(10.0).fill(p.line));
     let sources = s.importing.sources.iter().enumerate();
     let sources = sources.map(|(index, source)| source_entry(s, p, source, index, is_open));
-    let has_sources = !s.importing.sources.is_empty();
     let places = col()
         .key("places")
         .grow(1.0)
@@ -66,9 +65,18 @@ pub(crate) fn view(scene: &Scene) -> El {
         .children(is_open.then(|| section(p, "Libraries")))
         .children(divider())
         .children(libraries)
-        .children((has_sources && is_open).then(|| section(p, "Import from")))
-        .children(has_sources.then(divider).flatten())
-        .children(sources);
+        .children(is_open.then(|| section(p, "Import from")))
+        .children(divider())
+        .children(sources)
+        .child(entry(
+            s,
+            p,
+            Icon::Plus,
+            "Connect a device",
+            "connect",
+            Route::Connect,
+            None,
+        ));
     col()
         .key("sidebar")
         .role("navigation")
@@ -130,9 +138,12 @@ fn entry(
 ) -> El {
     let is_current = match route {
         Route::Albums => matches!(s.route, Route::Albums | Route::Album(_)),
-        Route::Photos | Route::Library(_) | Route::Album(_) | Route::Import | Route::Settings => {
-            s.route == route
-        }
+        Route::Photos
+        | Route::Library(_)
+        | Route::Album(_)
+        | Route::Connect
+        | Route::Import
+        | Route::Settings => s.route == route,
     };
     let is_open = s.preferences.has_sidebar;
     link(p, icon, label, key, is_current, is_open, note)

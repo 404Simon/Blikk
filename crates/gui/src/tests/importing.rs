@@ -273,6 +273,40 @@ fn a_locked_phone_says_what_to_do_on_it() {
 }
 
 #[test]
+fn a_device_that_is_connected_as_told_is_opened() {
+    let mut bench = Bench::new(SIZE, true, snapshot(photos(3, 3)));
+    bench.click("go-connect");
+    assert!(bench.shows("“File transfer”") && bench.shows("“Trust”"));
+
+    bench.tell(Event::Sources(vec![camera()]));
+
+    assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
+    assert_eq!(bench.rt.state.route, Route::Import);
+}
+
+#[test]
+fn a_device_does_not_interrupt_another_page() {
+    let mut bench = Bench::new(SIZE, true, snapshot(photos(3, 3)));
+
+    bench.tell(Event::Sources(vec![camera()]));
+
+    assert_eq!(bench.rt.state.route, Route::Photos);
+}
+
+#[test]
+fn an_import_goes_on_when_its_device_is_back() {
+    let mut bench = listed();
+    let lost = Stage::Failed("CANON was disconnected".to_owned());
+    bench.tell(Event::Sources(Vec::new()));
+    bench.tell(Event::Import(Some(import(lost))));
+    assert!(bench.has("connect-again") && !bench.has("try-again"));
+
+    bench.tell(Event::Sources(vec![camera()]));
+
+    assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
+}
+
+#[test]
 fn a_drive_is_not_offered_while_it_is_imported_from() {
     let bench = listed();
     assert!(!bench.has("drive"));

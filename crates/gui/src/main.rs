@@ -2,6 +2,7 @@
 
 mod albums;
 mod camera;
+mod connect_page;
 mod days;
 mod dialogs;
 mod drives;

@@ -134,12 +134,17 @@ fn heading(s: &State, p: &Palette, width: f32) -> El {
     let title = match s.route {
         Route::Library(library) => s.library(library).map(|library| library.name.as_str()),
         Route::Album(album) => s.album(album).map(|album| album.name.as_str()),
-        Route::Photos | Route::Albums | Route::Import | Route::Settings => None,
+        Route::Photos | Route::Albums | Route::Connect | Route::Import | Route::Settings => None,
     }
     .unwrap_or("Photos");
     let album = match s.route {
         Route::Album(album) => Some(albums::actions(p, album)),
-        Route::Photos | Route::Library(_) | Route::Albums | Route::Import | Route::Settings => None,
+        Route::Photos
+        | Route::Library(_)
+        | Route::Albums
+        | Route::Connect
+        | Route::Import
+        | Route::Settings => None,
     };
     let notices = s.hidden_by_drives().into_iter().map(|(library, hidden)| {
         let photos = counted(&hidden);
@@ -234,7 +239,12 @@ fn selection_bar(s: &State, p: &Palette) -> El {
                 },
             ),
         ),
-        Route::Photos | Route::Library(_) | Route::Albums | Route::Import | Route::Settings => None,
+        Route::Photos
+        | Route::Library(_)
+        | Route::Albums
+        | Route::Connect
+        | Route::Import
+        | Route::Settings => None,
     };
     row()
         .key("selection-bar")

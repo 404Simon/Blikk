@@ -33,6 +33,7 @@ pub(crate) enum Route {
     Library(LibraryId),
     Albums,
     Album(AlbumId),
+    Connect,
     Import,
     Settings,
 }
@@ -163,8 +164,7 @@ impl State {
                 return;
             }
             Event::Sources(sources) => {
-                self.importing.sources = sources;
-                return;
+                return self.set_sources(sources, tx);
             }
             Event::Import(import) => return self.set_import(import, tx),
             Event::Shots(shots) => return self.set_shots(shots, tx),
@@ -193,7 +193,9 @@ impl State {
 
     fn is_route_known(&self) -> bool {
         match self.route {
-            Route::Photos | Route::Albums | Route::Import | Route::Settings => true,
+            Route::Photos | Route::Albums | Route::Connect | Route::Import | Route::Settings => {
+                true
+            }
             Route::Library(library) => self.library(library).is_some(),
             Route::Album(album) => self.album(album).is_some(),
         }
@@ -231,6 +233,7 @@ impl State {
                 Route::Photos
                 | Route::Album(_)
                 | Route::Albums
+                | Route::Connect
                 | Route::Import
                 | Route::Settings => true,
             })
@@ -267,6 +270,7 @@ impl State {
                     Route::Photos
                     | Route::Album(_)
                     | Route::Albums
+                    | Route::Connect
                     | Route::Import
                     | Route::Settings => members
                         .as_ref()

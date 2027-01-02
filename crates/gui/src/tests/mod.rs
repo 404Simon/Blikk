@@ -74,6 +74,8 @@ fn every_screen_is_accessible_and_fits_the_window() {
         check(&bench, "albums");
         bench.click("album-1");
         check(&bench, "album");
+        bench.click("go-connect");
+        check(&bench, "connecting a device");
         bench.click("go-settings");
         check(&bench, "settings");
         bench.click("go-photos");
