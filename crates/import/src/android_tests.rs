@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
+use blikk_core::import::Device;
+use blikk_core::scanned::Scanned;
 use futures_timer::Delay;
 use mtp_rs::mtp::{MtpDevice, UtcOffset};
 use mtp_rs::ptp::ObjectPropertyCode;
@@ -96,8 +98,16 @@ impl Drop for Emulated {
     }
 }
 
+fn usual() -> Scanned {
+    Scanned::usual(&Device::Android { id: String::new() })
+}
+
+fn folders(phone: &mut Android, parent: &str) -> Vec<PathBuf> {
+    phone.folders(Path::new(parent), &mut |_| Ok(())).unwrap()
+}
+
 fn list(phone: &mut Android) -> Vec<SourceFile> {
-    let mut files = phone.list(&mut |_| Ok(())).unwrap().files;
+    let mut files = phone.list(&usual(), &mut |_| Ok(())).unwrap().files;
     files.sort_by(|one, other| one.path.cmp(&other.path));
     files
 }
@@ -112,12 +122,15 @@ fn read(phone: &mut Android, file: &SourceFile) -> Result<Vec<u8>, Error> {
 }
 
 #[test]
-fn a_phone_lists_its_photos_and_names_the_rest() {
+fn a_phone_lists_the_photos_of_its_camera() {
     let emulated = Emulated::new(
         "lists",
         &[
             ("DCIM/Camera/a.jpg", b"sea"),
+            ("DCIM/Camera/a.srt", b"words"),
+            ("DCIM/Screenshots/b.png", b"screen"),
             ("Pictures/b.HEIC", b"lake"),
+            ("c.jpg", b"loose"),
             ("DCIM/.thumbnails/c.jpg", b"small"),
             ("Android/data/app/d.jpg", b"private"),
             ("Android/media/chat/e.mp4", b"film"),
@@ -125,20 +138,12 @@ fn a_phone_lists_its_photos_and_names_the_rest() {
         ],
     );
     let mut phone = emulated.open();
-    let listing = phone.list(&mut |_| Ok(())).unwrap();
+    let listing = phone.list(&usual(), &mut |_| Ok(())).unwrap();
     let mut paths: Vec<_> = listing.files.iter().map(|file| file.path.clone()).collect();
     paths.sort();
 
-    assert_eq!(
-        paths,
-        [
-            "Internal storage/Android/media/chat/e.mp4",
-            "Internal storage/DCIM/Camera/a.jpg",
-            "Internal storage/Pictures/b.HEIC",
-        ]
-        .map(PathBuf::from)
-    );
-    assert_eq!(listing.left_out.kinds, [("MP3".to_owned(), 1)].into());
+    assert_eq!(paths, [Path::new("Internal storage/DCIM/Camera/a.jpg")]);
+    assert_eq!(listing.left_out.kinds, [("SRT".to_owned(), 1)].into());
     let taken = i64::try_from(TAKEN.as_nanos()).unwrap();
     assert!(
         listing
@@ -146,6 +151,50 @@ fn a_phone_lists_its_photos_and_names_the_rest() {
             .iter()
             .all(|file| file.modified == Some(taken))
     );
+}
+
+#[test]
+fn the_chosen_folders_are_listed_on_every_storage() {
+    let storage = tempfile::tempdir().unwrap();
+    let files = [
+        ("one", "DCIM/Camera/a.jpg"),
+        ("one", "Android/media/chat/b.jpg"),
+        ("one", "Android/media/chat/sent/c.jpg"),
+        ("two", "DCIM/d.jpg"),
+        ("two", "Android/media/chat/e.jpg"),
+        ("two", "Trips/f.jpg"),
+        ("two", ".cache/g.jpg"),
+    ];
+    for (name, file) in files {
+        let path = storage.path().join(name).join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "sea").unwrap();
+    }
+    let storages = ["one", "two"].map(|name| VirtualStorageConfig {
+        description: name.to_owned(),
+        capacity: 1 << 30,
+        backing_dir: storage.path().join(name),
+        read_only: false,
+    });
+    let emulated = Emulated::with("chosen", storage, storages.to_vec(), |_| {});
+    let mut phone = emulated.open();
+    let top = ["Android", "DCIM", "Trips"].map(PathBuf::from);
+    assert_eq!(folders(&mut phone, ""), top);
+    assert_eq!(folders(&mut phone, "DCIM"), [Path::new("DCIM/Camera")]);
+    assert_eq!(folders(&mut phone, "Gone"), Vec::<PathBuf>::new());
+
+    let mut scanned = Scanned::default();
+    scanned.set(Path::new("Android/media/chat"), true);
+    scanned.set(Path::new("Android/media/chat/sent"), false);
+    let listing = phone.list(&scanned, &mut |_| Ok(())).unwrap();
+    let paths: BTreeSet<_> = listing.files.into_iter().map(|file| file.path).collect();
+    let chosen = ["one", "two"].map(|name| Path::new(name).join("Android/media/chat"));
+    let expected = [chosen[0].join("b.jpg"), chosen[1].join("e.jpg")];
+    assert_eq!(paths, BTreeSet::from(expected));
+
+    assert_eq!(folders(&mut phone, ""), top);
+    let sent = [Path::new("Android/media/chat/sent")];
+    assert_eq!(folders(&mut phone, "Android/media/chat"), sent);
 }
 
 #[test]
@@ -172,7 +221,10 @@ fn a_file_arrives_whole_with_the_same_fingerprint() {
 #[test]
 fn a_stopped_copy_leaves_the_phone_usable() {
     let content = vec![7; 30_000_000];
-    let emulated = Emulated::new("stopped", &[("a.mp4", &content), ("b.jpg", b"sea")]);
+    let emulated = Emulated::new(
+        "stopped",
+        &[("DCIM/a.mp4", &content), ("DCIM/b.jpg", b"sea")],
+    );
     let mut phone = emulated.open();
     let files = list(&mut phone);
 
@@ -240,10 +292,10 @@ fn a_photo_is_found_again_when_the_phone_renumbers_its_files() {
 
 #[test]
 fn a_photo_that_was_edited_on_the_phone_is_refused() {
-    let emulated = Emulated::new("edited", &[("a.jpg", b"sea")]);
+    let emulated = Emulated::new("edited", &[("DCIM/a.jpg", b"sea")]);
     let mut phone = emulated.open();
     let files = list(&mut phone);
-    fs::write(emulated.storage.path().join("a.jpg"), b"sky").unwrap();
+    fs::write(emulated.storage.path().join("DCIM/a.jpg"), b"sky").unwrap();
 
     assert!(matches!(read(&mut phone, &files[0]), Err(Error::Changed)));
 }
@@ -251,10 +303,10 @@ fn a_photo_that_was_edited_on_the_phone_is_refused() {
 #[test]
 fn a_photo_that_is_edited_while_it_is_copied_is_refused() {
     let content = vec![7; 1_000_000];
-    let emulated = Emulated::new("overwritten", &[("a.mp4", &content)]);
+    let emulated = Emulated::new("overwritten", &[("DCIM/a.mp4", &content)]);
     let mut phone = emulated.open();
     let files = list(&mut phone);
-    let original = emulated.storage.path().join("a.mp4");
+    let original = emulated.storage.path().join("DCIM/a.mp4");
 
     let copied = phone.read(&files[0], &mut |_| {
         fs::write(&original, vec![8; content.len()]).unwrap();
@@ -265,11 +317,18 @@ fn a_photo_that_is_edited_while_it_is_copied_is_refused() {
 
 #[test]
 fn a_photo_that_became_shorter_is_not_compared() {
-    let emulated = Emulated::new("shortened", &[("a.jpg", b"sea"), ("b.jpg", b"lake")]);
+    let emulated = Emulated::new(
+        "shortened",
+        &[("DCIM/a.jpg", b"sea"), ("DCIM/b.jpg", b"lake")],
+    );
     let mut phone = emulated.open();
     let files = list(&mut phone);
     for (file, content) in files.iter().zip(["se", ""]) {
-        let original = emulated.storage.path().join(file.path.file_name().unwrap());
+        let original = emulated
+            .storage
+            .path()
+            .join("DCIM")
+            .join(file.path.file_name().unwrap());
         fs::write(original, content).unwrap();
         let fingerprint = phone.fingerprint(file);
         assert!(
@@ -284,8 +343,8 @@ fn two_storages_with_one_name_stay_apart() {
     let storage = tempfile::tempdir().unwrap();
     let storages = ["one", "two"].map(|name| {
         let folder = storage.path().join(name);
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("a.jpg"), name).unwrap();
+        fs::create_dir_all(folder.join("DCIM")).unwrap();
+        fs::write(folder.join("DCIM/a.jpg"), name).unwrap();
         VirtualStorageConfig {
             description: "SD card".to_owned(),
             capacity: 1 << 30,
@@ -310,7 +369,7 @@ fn a_time_without_a_zone_is_the_one_on_the_clock_here() {
     let here = jiff::tz::TimeZone::system()
         .to_offset(jiff::Timestamp::new(i64::try_from(TAKEN.as_secs()).unwrap(), 0).unwrap());
     let minutes = i16::try_from(here.seconds() / 60).unwrap();
-    let emulated = Emulated::configured("zoneless", &[("a.jpg", b"sea")], |config| {
+    let emulated = Emulated::configured("zoneless", &[("DCIM/a.jpg", b"sea")], |config| {
         config.utc_offset = UtcOffset::from_minutes(minutes).unwrap();
         config.dates_include_offset = false;
     });
@@ -321,17 +380,17 @@ fn a_time_without_a_zone_is_the_one_on_the_clock_here() {
 
 #[test]
 fn a_phone_that_stops_answering_ends_the_import() {
-    let emulated = Emulated::new("wedged", &[("a.jpg", b"sea")]);
+    let emulated = Emulated::new("wedged", &[("DCIM/a.jpg", b"sea")]);
     let mut phone = emulated.open();
     assert!(force_operation_wedge(emulated.serial));
 
-    let error = phone.list(&mut |_| Ok(())).unwrap_err();
+    let error = phone.list(&usual(), &mut |_| Ok(())).unwrap_err();
     assert!(matches!(error, Error::Unresponsive) && error.ends_the_import());
 }
 
 #[test]
 fn a_phone_that_does_not_answer_yet_is_asked_again() {
-    let emulated = Emulated::new("waking up", &[("a.jpg", b"sea")]);
+    let emulated = Emulated::new("waking up", &[("DCIM/a.jpg", b"sea")]);
     let mut phone = emulated.open();
     assert!(force_operation_wedge(emulated.serial));
 
@@ -342,7 +401,7 @@ fn a_phone_that_does_not_answer_yet_is_asked_again() {
 
 #[test]
 fn a_phone_that_answers_late_is_silent_until_then() {
-    let emulated = Emulated::new("slow", &[("a.jpg", b"sea")]);
+    let emulated = Emulated::new("slow", &[("DCIM/a.jpg", b"sea")]);
     let location = emulated.location;
     let mut phone = Android::new(location);
     phone.reaching = Box::pin(async move {
@@ -374,7 +433,7 @@ fn the_preview_of_a_large_video_is_a_part_of_it() {
         b"last".to_vec(),
     ]
     .concat();
-    let emulated = Emulated::new("film", &[("a.mp4", &film)]);
+    let emulated = Emulated::new("film", &[("DCIM/a.mp4", &film)]);
     let mut phone = emulated.open();
     let files = list(&mut phone);
     let preview = tempfile::NamedTempFile::new().unwrap();
@@ -394,8 +453,8 @@ fn storages_without_a_usable_name_stay_apart() {
     let storage = tempfile::tempdir().unwrap();
     let storages = [("one", "/"), ("two", ""), ("three", "Storage")].map(|(name, description)| {
         let folder = storage.path().join(name);
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("a.jpg"), name).unwrap();
+        fs::create_dir_all(folder.join("DCIM")).unwrap();
+        fs::write(folder.join("DCIM/a.jpg"), name).unwrap();
         VirtualStorageConfig {
             description: description.to_owned(),
             capacity: 1 << 30,
@@ -416,7 +475,7 @@ fn storages_without_a_usable_name_stay_apart() {
 
 #[test]
 fn phones_without_a_serial_number_stay_apart() {
-    let phones = [(); 2].map(|()| Emulated::new("", &[("a.jpg", b"sea")]));
+    let phones = [(); 2].map(|()| Emulated::new("", &[("DCIM/a.jpg", b"sea")]));
     let connected: HashSet<_> = MtpDevice::list_devices()
         .unwrap()
         .into_iter()
@@ -446,19 +505,19 @@ fn a_phone_that_lists_no_dates_is_read_all_the_same() {
 #[test]
 fn a_phone_that_answers_in_small_pieces_gives_the_same_fingerprint() {
     let content: Vec<_> = (0_u32..40_000).flat_map(u32::to_le_bytes).collect();
-    let emulated = Emulated::new("pieces", &[("a.mp4", &content)]);
+    let emulated = Emulated::new("pieces", &[("DCIM/a.mp4", &content)]);
     let mut phone = emulated.open();
     let files = list(&mut phone);
     assert!(force_partial_read_caps(emulated.serial, vec![100, 7, 5000]));
 
-    let on_disk = fs::File::open(emulated.storage.path().join("a.mp4")).unwrap();
+    let on_disk = fs::File::open(emulated.storage.path().join("DCIM/a.mp4")).unwrap();
     let expected = Fingerprint::of_file(&on_disk).unwrap();
     assert_eq!(phone.fingerprint(&files[0]).unwrap(), expected);
 }
 
 #[test]
 fn listing_a_large_folder_can_be_stopped_halfway() {
-    let names: Vec<_> = (0..50).map(|number| format!("{number}.jpg")).collect();
+    let names: Vec<_> = (0..50).map(|number| format!("DCIM/{number}.jpg")).collect();
     let files: Vec<_> = names
         .iter()
         .map(|name| (name.as_str(), b"sea".as_slice()))
@@ -466,7 +525,7 @@ fn listing_a_large_folder_can_be_stopped_halfway() {
     let emulated = Emulated::new("stopped listing", &files);
     let mut phone = emulated.open();
     let mut seen = 0;
-    let stopped = phone.list(&mut |_| {
+    let stopped = phone.list(&usual(), &mut |_| {
         seen += 1;
         if seen == 10 {
             Err(Error::Cancelled)
@@ -501,7 +560,7 @@ fn a_phone_is_imported_by_a_confined_process() {
     let on_progress = &mut |_| ControlFlow::Continue(());
     let on_obstacle = &mut |obstacle| panic!("{obstacle:?}");
     desk.remote().reach(on_obstacle).unwrap();
-    let files = desk.remote().list(on_progress).unwrap().files;
+    let files = desk.remote().list(usual(), on_progress).unwrap().files;
     assert_eq!(
         desk.remote().preview(files[0].clone()).unwrap(),
         Excerpt::whole(b"sea".to_vec())

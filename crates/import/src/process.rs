@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::frame;
 use blikk_core::problem::Problem;
+use blikk_core::scanned::Scanned;
 use crossbeam_channel::{Receiver, unbounded};
 use landlock::RulesetStatus;
 use serde::{Deserialize, Serialize};
@@ -43,7 +44,8 @@ pub struct Opening {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Order {
     Reach,
-    List,
+    List(Scanned),
+    Folders(#[serde(with = "blikk_core::raw")] PathBuf),
     Compare(Vec<SourceFile>),
     Preview(SourceFile),
     Fetch(Vec<SourceFile>),
@@ -61,6 +63,7 @@ pub enum Report {
     Reached(Option<Obstacle>),
     Opened,
     Listed(Listing),
+    Folders(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
     Compared(Vec<Option<Fingerprint>>),
     Previewed(Excerpt),
     Fetched(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
@@ -241,7 +244,14 @@ impl Importer {
     fn obey(&mut self, order: Order, reporter: &mut Reporter<impl Write>) -> Result<Report> {
         match order {
             Order::Reach => self.source.reach().map(Report::Reached),
-            Order::List => self.list(reporter),
+            Order::List(scanned) => self
+                .source
+                .list(&scanned, &mut |found| reporter.progress(found))
+                .map(Report::Listed),
+            Order::Folders(parent) => self
+                .source
+                .folders(&parent, &mut |found| reporter.progress(found))
+                .map(Report::Folders),
             Order::Compare(files) => self.compare(&files, reporter),
             Order::Preview(file) => self.source.preview(&file).map(Report::Previewed),
             Order::Fetch(files) => {
@@ -258,11 +268,6 @@ impl Importer {
             }
             Order::Cancel => Err(Error::Cancelled),
         }
-    }
-
-    fn list(&mut self, reporter: &mut Reporter<impl Write>) -> Result<Report> {
-        let listed = self.source.list(&mut |found| reporter.progress(found))?;
-        Ok(Report::Listed(listed))
     }
 
     fn compare(
@@ -353,11 +358,22 @@ impl<R: Read, W: Write> Remote<R, W> {
         Ok(excerpt)
     }
 
-    pub fn list(&mut self, on_progress: &mut OnProgress) -> Answer<Listing> {
-        let Report::Listed(listing) = self.ask(&Order::List, on_progress)? else {
+    pub fn list(&mut self, scanned: Scanned, on_progress: &mut OnProgress) -> Answer<Listing> {
+        let Report::Listed(listing) = self.ask(&Order::List(scanned), on_progress)? else {
             return Err(unexpected());
         };
         Ok(listing)
+    }
+
+    pub fn folders(
+        &mut self,
+        parent: PathBuf,
+        on_progress: &mut OnProgress,
+    ) -> Answer<Vec<PathBuf>> {
+        let Report::Folders(folders) = self.ask(&Order::Folders(parent), on_progress)? else {
+            return Err(unexpected());
+        };
+        Ok(folders)
     }
 
     pub fn compare(

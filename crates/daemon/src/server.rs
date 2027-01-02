@@ -126,6 +126,8 @@ fn described(request: &Request) -> String {
         Request::ChooseFolder { folder, .. } => format!("choose the folder {}", folder.display()),
         Request::OpenImport { library, .. } => format!("open an import into {}", library.0),
         Request::LeaveImport => "leave the import".to_owned(),
+        Request::Folders(parent) => format!("list the folders in {}", parent.display()),
+        Request::Scan(_) => "choose the folders of a device".to_owned(),
         Request::Preview(shot) => format!("preview shot {}", shot.0),
         Request::Copy(copy) => format!("copy {} shots", copy.shots.len()),
         Request::ContinueCopying => "continue copying".to_owned(),
@@ -136,7 +138,7 @@ fn described(request: &Request) -> String {
 const fn takes_long(request: &Request) -> bool {
     matches!(
         request,
-        Request::Open(_) | Request::Preview(_) | Request::OpenDrive { .. }
+        Request::Open(_) | Request::Preview(_) | Request::Folders(_) | Request::OpenDrive { .. }
     )
 }
 

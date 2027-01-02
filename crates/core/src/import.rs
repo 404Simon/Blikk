@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::item::{AlbumId, LibraryId, LocalTime};
 use crate::problem::Problem;
+use crate::scanned::Scanned;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Device {
@@ -88,6 +89,7 @@ pub struct Copying {
 pub struct Import {
     pub source: Source,
     pub library: LibraryId,
+    pub scanned: Scanned,
     pub stage: Stage,
     pub copying: Option<Copying>,
     pub copied: u64,

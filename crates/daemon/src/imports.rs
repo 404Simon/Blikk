@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
@@ -17,6 +17,7 @@ use blikk_core::import::{
 use blikk_core::item::{LibraryId, LocalTime};
 use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Event};
+use blikk_core::scanned::Scanned;
 use blikk_import::excerpt::Excerpt;
 use blikk_import::process::{self, Address, Failure, Fault, Opening, Remote};
 use blikk_import::shelf::Placing;
@@ -53,14 +54,27 @@ pub(crate) struct Session {
     wakes: Sender<()>,
     stops: AtomicU64,
     is_watched: AtomicBool,
-    listed: OnceLock<Listed>,
+    listed: Mutex<Option<Arc<Listed>>>,
     importer: Mutex<Option<Child>>,
-    previews: Mutex<Vec<Wanted>>,
+    previews: Mutex<Vec<Wanted<SourceFile, Excerpt>>>,
+    folders: Mutex<Vec<Wanted<PathBuf, Vec<PathBuf>>>>,
 }
 
-struct Wanted {
-    file: SourceFile,
-    content: Sender<Result<Excerpt, Failure>>,
+struct Wanted<Q, A> {
+    what: Q,
+    answer: Sender<Result<A, Failure>>,
+}
+
+impl<Q, A> Wanted<Q, A> {
+    fn satisfy(self, find: impl FnOnce(Q) -> Result<A, Failure>) -> Result<(), End> {
+        let found = find(self.what);
+        let end = match &found {
+            Ok(_) | Err(Failure::Skipped(_)) => Ok(()),
+            Err(failure) => Err(failure.clone().into()),
+        };
+        drop(self.answer.send(found));
+        end
+    }
 }
 
 struct Listed {
@@ -69,6 +83,7 @@ struct Listed {
 }
 
 enum Step {
+    List,
     Copy { queued: Queued, stops: u64 },
     Wait,
     Leave,
@@ -131,7 +146,7 @@ impl Session {
     }
 
     fn importer(&self) -> MutexGuard<'_, Option<Child>> {
-        self.importer.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.importer)
     }
 
     pub(crate) fn stop(&self, grace: Duration) {
@@ -167,7 +182,8 @@ impl Session {
         if let Err(end) = self.serve(hub, wakes) {
             hub.state().end_import(self, end);
         }
-        self.previews().clear();
+        lock(&self.previews).clear();
+        lock(&self.folders).clear();
         self.stop(GRACE);
     }
 
@@ -186,24 +202,19 @@ impl Session {
                     Obstacle::Silent => Stage::Silent,
                 };
             });
-            unless(!self.is_watched.load(Ordering::Relaxed))
+            self.unless_left()
         })?;
-        self.list(hub, address, &mut importer)?;
         loop {
-            if let Some(wanted) = self.next_preview() {
-                let content = importer.preview(wanted.file);
-                let end = content
-                    .as_ref()
-                    .err()
-                    .filter(|failure| !matches!(failure, Failure::Skipped(_)))
-                    .cloned();
-                drop(wanted.content.send(content));
-                if let Some(end) = end {
-                    return Err(end.into());
-                }
+            if let Some(wanted) = self.next(&self.folders) {
+                wanted.satisfy(|parent| importer.folders(parent, &mut |_| self.unless_left()))?;
+                continue;
+            }
+            if let Some(wanted) = self.next(&self.previews) {
+                wanted.satisfy(|file| importer.preview(file))?;
                 continue;
             }
             match hub.next_step(self)? {
+                Step::List => self.list(hub, address.clone(), &mut importer)?,
                 Step::Copy { queued, stops } => self.copy(hub, &mut importer, &queued, stops)?,
                 Step::Wait => wakes.recv().map_err(io::Error::other)?,
                 Step::Leave => return Ok(()),
@@ -220,16 +231,20 @@ impl Session {
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.stamp.bytes)
     }
 
-    fn previews(&self) -> MutexGuard<'_, Vec<Wanted>> {
-        self.previews.lock().unwrap_or_else(PoisonError::into_inner)
+    fn listed(&self) -> Option<Arc<Listed>> {
+        lock(&self.listed).clone()
     }
 
-    fn next_preview(&self) -> Option<Wanted> {
-        let mut previews = self.previews();
+    fn unless_left(&self) -> ControlFlow<()> {
+        unless(!self.is_watched.load(Ordering::Relaxed))
+    }
+
+    fn next<Q, A>(&self, wanted: &Mutex<Vec<Wanted<Q, A>>>) -> Option<Wanted<Q, A>> {
+        let mut wanted = lock(wanted);
         if !self.is_watched.load(Ordering::Relaxed) {
-            previews.clear();
+            wanted.clear();
         }
-        previews.pop()
+        wanted.pop()
     }
 
     fn address(&self, hub: &Hub) -> Result<Address, End> {
@@ -264,11 +279,12 @@ impl Session {
         address: Address,
         importer: &mut Importer,
     ) -> Result<(), End> {
+        let scanned = hub.state().scanned(&self.import.device)?;
         hub.change_import(self, |import| import.stage = Stage::Listing { found: 0 });
         let started = Instant::now();
-        let listing = importer.list(&mut |found| {
+        let listing = importer.list(scanned, &mut |found| {
             hub.change_import(self, |import| import.stage = Stage::Listing { found });
-            unless(!self.is_watched.load(Ordering::Relaxed))
+            self.unless_left()
         })?;
         let left_out = &listing.left_out;
         tracing::info!(
@@ -283,9 +299,9 @@ impl Session {
         hub.change_import(self, |import| import.left_out = listing.left_out);
         let shots = Shots::group(listing.files);
         self.recognise(hub, &shots, importer)?;
-        let listed = self.listed.get_or_init(|| Listed { address, shots });
-        hub.show_shots(self, &listed.shots)?;
-        Ok(())
+        let listed = Arc::new(Listed { address, shots });
+        *lock(&self.listed) = Some(Arc::clone(&listed));
+        Ok(hub.show_shots(self, &listed.shots)?)
     }
 
     fn recognise(
@@ -312,7 +328,7 @@ impl Session {
                         total,
                     };
                 });
-                unless(!self.is_watched.load(Ordering::Relaxed))
+                self.unless_left()
             })?;
             let recognised: Vec<_> = batch
                 .iter()
@@ -361,16 +377,17 @@ impl Session {
         queued: &Queued,
         stops: u64,
     ) -> Result<(), End> {
-        let Some((listed, shot, files)) = self.listed.get().and_then(|listed| {
+        let Some((listed, shot, files)) = self.listed().and_then(|listed| {
             let shot = listed.shots.find(&queued.path)?;
-            Some((listed, shot, listed.shots.files(shot)?))
+            let files = listed.shots.files(shot)?.to_vec();
+            Some((listed, shot, files))
         }) else {
             return Ok(hub.state().store.dequeue(queued)?);
         };
         let before = hub.copied_bytes();
         let after = before + files.iter().map(|file| file.bytes).sum::<u64>();
         let has_stopped = || self.has_stopped(stops);
-        match self.transfer(hub, importer, queued, files, before, &has_stopped) {
+        match self.transfer(hub, importer, queued, &files, before, &has_stopped) {
             Ok(None) | Err(Failure::Cancelled) => Ok(()),
             Ok(Some(copies)) => {
                 hub.record(self, queued, &copies)?;
@@ -445,6 +462,10 @@ impl Session {
                 .collect(),
         ))
     }
+}
+
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 const fn unless(is_over: bool) -> ControlFlow<()> {
@@ -542,6 +563,7 @@ impl Hub {
         let mut state = hub.state();
         let source = state.source(&device).ok_or(Error::Disconnected)?;
         let phone = state.address_of(&device);
+        let scanned = state.scanned(&device)?;
         let import = imports::Import { library, device };
         if let (Some(session), Some(open)) = (&state.session, &state.import) {
             let is_used = session.is_watched.load(Ordering::Relaxed) || open.copying.is_some();
@@ -562,9 +584,10 @@ impl Hub {
             wakes,
             stops: AtomicU64::new(0),
             is_watched: AtomicBool::new(true),
-            listed: OnceLock::new(),
+            listed: Mutex::default(),
             importer: Mutex::default(),
             previews: Mutex::default(),
+            folders: Mutex::default(),
         });
         tracing::info!("import from {} into library {}", source.name, library.0);
         let replaced = state.session.replace(Arc::clone(&session));
@@ -574,6 +597,7 @@ impl Hub {
         state.set_import(Some(Import {
             source,
             library,
+            scanned,
             stage: Stage::Connecting,
             copying: None,
             copied: 0,
@@ -633,6 +657,9 @@ impl Hub {
         let mut state = self.state();
         if !state.is_open(session) {
             return Ok(Step::Leave);
+        }
+        if session.listed().is_none() {
+            return Ok(Step::List);
         }
         let is_paused = state
             .import
@@ -694,7 +721,7 @@ impl Hub {
 
     pub(crate) fn preview(&self, shot: ShotId) -> Result<PathBuf, Error> {
         let session = self.state().session.clone().ok_or(Error::NoImport)?;
-        let listed = session.listed.get().ok_or(Error::NoImport)?;
+        let listed = session.listed().ok_or(Error::NoImport)?;
         let lead = listed.shots.lead(shot).ok_or(Error::Gone)?;
         let folder = self.paths.cache.join(cache::IMPORT);
         fs::create_dir_all(&folder)?;
@@ -720,18 +747,54 @@ impl Hub {
     }
 
     fn fetch_preview(&self, session: &Arc<Session>, file: &SourceFile) -> Result<Excerpt, Error> {
-        let (content, fetched) = bounded(1);
+        self.want(session, &session.previews, file.clone())
+    }
+
+    fn want<Q, A>(
+        &self,
+        session: &Arc<Session>,
+        queue: &Mutex<Vec<Wanted<Q, A>>>,
+        what: Q,
+    ) -> Result<A, Error> {
+        let (answer, answered) = bounded(1);
         {
             let state = self.state();
             if !state.is_open(session) {
                 return Err(Error::NoImport);
             }
-            let file = file.clone();
-            session.previews().push(Wanted { file, content });
+            lock(queue).push(Wanted { what, answer });
         }
         session.wake();
-        let content = fetched.recv().map_err(|_closed| Error::NoImport)?;
-        Ok(content?)
+        let answer = answered.recv().map_err(|_closed| Error::NoImport)?;
+        Ok(answer?)
+    }
+
+    pub(crate) fn folders(&self, parent: PathBuf) -> Result<Vec<PathBuf>, Error> {
+        let session = self.state().session.clone().ok_or(Error::NoImport)?;
+        self.want(&session, &session.folders, parent)
+    }
+
+    pub(crate) fn scan(&self, scanned: Scanned) -> Result<(), Error> {
+        let mut state = self.state();
+        let session = state.session.clone().ok_or(Error::NoImport)?;
+        let import = state.import.as_ref().ok_or(Error::NoImport)?;
+        if import.copying.is_some() {
+            return Err(Error::Importing(import.source.name.clone()));
+        }
+        if scanned.is_empty() || import.stage != Stage::Ready {
+            return Err(Error::NoImport);
+        }
+        tracing::info!("the folders of {} were changed", session.source.name);
+        state.store.set_scanned(&session.import.device, &scanned)?;
+        *lock(&session.listed) = None;
+        state.change_import(|import| {
+            import.scanned = scanned;
+            import.stage = Stage::Listing { found: 0 };
+            import.left_out = LeftOut::default();
+        });
+        state.clear_shots();
+        session.wake();
+        Ok(())
     }
 
     pub(crate) fn copy(&self, copy: Copy) -> Result<(), Error> {
@@ -741,12 +804,12 @@ impl Hub {
         };
         let chosen: HashSet<_> = copy.shots.into_iter().collect();
         let session = self.state().session.clone().ok_or(Error::NoImport)?;
-        let listed = session.listed.get().ok_or(Error::NoImport)?;
         let free = free_space(&session.root)?;
         let mut state = self.state();
         if !state.is_open(&session) {
             return Err(Error::NoImport);
         }
+        let listed = session.listed().ok_or(Error::NoImport)?;
         let chosen = state
             .shots
             .iter()
@@ -769,15 +832,15 @@ impl Hub {
         state
             .store
             .enqueue(&session.import, &paths, folder.as_deref(), album.as_ref())?;
-        state.start_copying(&session, listed)?;
+        state.start_copying(&session, &listed)?;
         state.refresh_albums()
     }
 
     pub(crate) fn continue_copying(&self) -> Result<(), Error> {
         let mut state = self.state();
         let session = state.session.clone().ok_or(Error::NoImport)?;
-        let listed = session.listed.get().ok_or(Error::NoImport)?;
-        state.start_copying(&session, listed)
+        let listed = session.listed().ok_or(Error::NoImport)?;
+        state.start_copying(&session, &listed)
     }
 
     pub(crate) fn stop_copying(&self) -> Result<(), Error> {
@@ -819,6 +882,15 @@ impl State {
     fn set_import(&mut self, import: Option<Import>) {
         self.import.clone_from(&import);
         self.tell(Event::Import(import));
+        self.clear_shots();
+    }
+
+    fn scanned(&self, device: &Device) -> Result<Scanned, Error> {
+        let chosen = self.store.scanned(device)?;
+        Ok(chosen.unwrap_or_else(|| Scanned::usual(device)))
+    }
+
+    fn clear_shots(&mut self) {
         if !self.shots.is_empty() {
             self.shots = Vec::new();
             self.tell(Event::Shots(Vec::new()));

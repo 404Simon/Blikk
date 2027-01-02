@@ -299,6 +299,8 @@ impl Hub {
             }
             Request::OpenImport { device, library } => Self::open_import(hub, device, library)?,
             Request::LeaveImport => hub.state().leave_import(),
+            Request::Folders(parent) => return hub.folders(parent).map(Response::Folders),
+            Request::Scan(scanned) => hub.scan(scanned)?,
             Request::Preview(shot) => return hub.preview(shot).map(Response::Previewed),
             Request::Copy(copy) => hub.copy(copy)?,
             Request::ContinueCopying => hub.continue_copying()?,

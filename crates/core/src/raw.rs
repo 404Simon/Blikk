@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
@@ -59,6 +60,24 @@ impl<T: Raw> Raw for Option<T> {
     }
 }
 
+impl<K: Raw + Ord, V: Clone + Serialize + for<'a> Deserialize<'a>> Raw for BTreeMap<K, V> {
+    type Bytes = Vec<(K::Bytes, V)>;
+
+    fn to_raw(&self) -> Self::Bytes {
+        let entries = self.iter();
+        entries
+            .map(|(key, value)| (key.to_raw(), value.clone()))
+            .collect()
+    }
+
+    fn from_raw(entries: Self::Bytes) -> Self {
+        let entries = entries.into_iter();
+        entries
+            .map(|(key, value)| (K::from_raw(key), value))
+            .collect()
+    }
+}
+
 pub fn serialize<S: Serializer>(value: &impl Raw, serializer: S) -> Result<S::Ok, S::Error> {
     value.to_raw().serialize(serializer)
 }
@@ -80,6 +99,8 @@ mod tests {
         paths: Vec<PathBuf>,
         #[serde(with = "super")]
         clip: Option<PathBuf>,
+        #[serde(with = "super")]
+        rules: BTreeMap<PathBuf, bool>,
     }
 
     #[test]
@@ -88,6 +109,7 @@ mod tests {
         let names = Names {
             paths: vec![PathBuf::from(&name), PathBuf::new()],
             clip: Some(PathBuf::from(&name)),
+            rules: BTreeMap::from([(PathBuf::from(&name), true)]),
             name,
         };
         let mut stream = Vec::new();

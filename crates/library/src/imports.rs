@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::{AlbumChoice, Device};
 use blikk_core::item::{AlbumId, LibraryId};
+use blikk_core::scanned::Scanned;
 use blikk_core::timeline::Change;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
@@ -100,6 +101,30 @@ fn dequeue(connection: &Connection, queued: &Queued) -> rusqlite::Result<usize> 
 }
 
 impl Store {
+    pub fn scanned(&self, device: &Device) -> Result<Option<Scanned>> {
+        let mut query = self
+            .connection
+            .prepare_cached("SELECT path, is_scanned FROM scanned_folders WHERE device = ?1")?;
+        let rules = query.query_map([device.to_string()], |row| {
+            Ok((path(row.get(0)?), row.get(1)?))
+        })?;
+        let scanned = rules.collect::<rusqlite::Result<Scanned>>()?;
+        Ok((!scanned.is_empty()).then_some(scanned))
+    }
+
+    pub fn set_scanned(&mut self, device: &Device, scanned: &Scanned) -> Result<()> {
+        let device = device.to_string();
+        let transaction = self.connection.transaction()?;
+        transaction.execute("DELETE FROM scanned_folders WHERE device = ?1", [&device])?;
+        for (folder, is_scanned) in scanned.rules() {
+            transaction.execute(
+                "INSERT INTO scanned_folders (device, path, is_scanned) VALUES (?1, ?2, ?3)",
+                params![device, bytes(folder), is_scanned],
+            )?;
+        }
+        Ok(transaction.commit()?)
+    }
+
     pub fn imported(&self, import: &Import) -> Result<Vec<Imported>> {
         let mut query = self.connection.prepare_cached(
             "SELECT imported.path, imported.bytes, imported.modified,

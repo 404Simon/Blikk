@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::LeftOut;
+use blikk_core::scanned::Scanned;
 use proptest::prelude::*;
 use tempfile::TempDir;
 
@@ -47,7 +48,11 @@ impl Source for Fake {
         Ok(Excerpt::whole(self.files[&file.path].clone()))
     }
 
-    fn list(&mut self, _: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {
+    fn folders(&mut self, _: &Path, _: &mut dyn FnMut(u64) -> Result<()>) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+
+    fn list(&mut self, _: &Scanned, _: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {
         Ok(Listing {
             files: self.files.keys().map(|path| self.file(path)).collect(),
             left_out: LeftOut::default(),
@@ -365,7 +370,7 @@ fn a_file_that_was_replaced_on_the_card_is_refused() {
     let card = Library::with(&[("a.jpg", "sea")]);
     let library = Library::with(&[]);
     let mut drive = Drive::new(card.0.path().to_owned());
-    let listed = drive.list(&mut |_| Ok(())).unwrap();
+    let listed = drive.list(&Scanned::everything(), &mut |_| Ok(())).unwrap();
     let replaced = File::create(card.0.path().join("a.jpg")).unwrap();
     (&replaced).write_all(b"sky").unwrap();
     replaced
@@ -500,7 +505,10 @@ fn a_card_is_imported_by_a_confined_process() {
     let mut desk = Desk::open(&card, &library);
     let on_progress = &mut |_| ControlFlow::Continue(());
 
-    let mut listing = desk.remote().list(on_progress).unwrap();
+    let mut listing = desk
+        .remote()
+        .list(Scanned::everything(), on_progress)
+        .unwrap();
     listing
         .files
         .sort_by(|one, other| one.path.cmp(&other.path));
@@ -533,9 +541,44 @@ fn a_folder_that_cannot_be_read_is_named() {
     fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).unwrap();
 
     let mut drive = Drive::new(card.0.path().to_owned());
-    let listing = drive.list(&mut |_| Ok(())).unwrap();
+    let listing = drive.list(&Scanned::everything(), &mut |_| Ok(())).unwrap();
     assert_eq!(listing.files.len(), 1);
     assert_eq!(listing.left_out.unreadable, [Path::new("lost+found")]);
+}
+
+#[test]
+fn only_the_chosen_folders_of_a_card_are_listed() {
+    let card = Library::with(&[
+        ("DCIM/a.jpg", "sea"),
+        ("DCIM/old/b.jpg", "sky"),
+        ("DCIM/old/best/c.jpg", "sun"),
+        ("Scans/d.jpg", "map"),
+        ("Scans/e.pdf", "text"),
+        (".hidden/f.jpg", "dark"),
+        ("g.jpg", "loose"),
+    ]);
+    let mut drive = Drive::new(card.0.path().to_owned());
+    let mut folders = |parent: &str| {
+        let mut folders = drive.folders(Path::new(parent), &mut |_| Ok(())).unwrap();
+        folders.sort();
+        folders
+    };
+    assert_eq!(folders(""), ["DCIM", "Scans"].map(PathBuf::from));
+    assert_eq!(folders("DCIM"), [Path::new("DCIM/old")]);
+    assert_eq!(folders("DCIM/old/best"), Vec::<PathBuf>::new());
+
+    let mut scanned = Scanned::default();
+    scanned.set(Path::new("DCIM"), true);
+    scanned.set(Path::new("DCIM/old"), false);
+    scanned.set(Path::new("DCIM/old/best"), true);
+    let listing = drive.list(&scanned, &mut |_| Ok(())).unwrap();
+    let mut paths: Vec<_> = listing.files.into_iter().map(|file| file.path).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        ["DCIM/a.jpg", "DCIM/old/best/c.jpg"].map(PathBuf::from)
+    );
+    assert_eq!(listing.left_out, LeftOut::default());
 }
 
 #[test]
@@ -547,7 +590,7 @@ fn a_cancelled_copy_leaves_nothing_and_the_next_one_works() {
     let mut desk = Desk::open(&card, &library);
     let files = desk
         .remote()
-        .list(&mut |_| ControlFlow::Continue(()))
+        .list(Scanned::everything(), &mut |_| ControlFlow::Continue(()))
         .unwrap()
         .files;
     let (photo, video) = (files[0].clone(), files[1].clone());

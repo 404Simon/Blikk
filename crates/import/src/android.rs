@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::ffi::OsStr;
 #[cfg(feature = "emulator")]
@@ -11,6 +11,7 @@ use std::{iter, thread};
 
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::Device;
+use blikk_core::scanned::Scanned;
 use blikk_library::class::{Class, kind};
 use blikk_library::scan::is_hidden;
 use futures_executor::{block_on, block_on_stream};
@@ -32,7 +33,6 @@ use crate::source::{Error, Listing, Obstacle, Result, Source, SourceFile, size, 
 
 const APPLE: u16 = 0x05ac;
 const SECOND: i64 = 1_000_000_000;
-const PRIVATE: [&str; 2] = ["Android/data", "Android/obb"];
 const CANCEL_WITHIN: Duration = Duration::from_secs(5);
 const ANSWER_WITHIN: Duration = Duration::from_secs(2);
 const NOTICED_WITHIN: Duration = Duration::from_millis(500);
@@ -119,6 +119,7 @@ pub struct Android {
     pub(crate) reaching: Reaching,
     volumes: Vec<Volume>,
     objects: HashMap<PathBuf, Object>,
+    folders: HashMap<PathBuf, BTreeSet<PathBuf>>,
 }
 
 struct Volume {
@@ -138,6 +139,24 @@ struct Folder {
     handle: Option<ObjectHandle>,
 }
 
+impl Folder {
+    const fn root(volume: usize) -> Self {
+        Self {
+            path: PathBuf::new(),
+            volume,
+            handle: None,
+        }
+    }
+
+    fn inside(&self, object: &ObjectInfo) -> Self {
+        Self {
+            path: self.path.join(&object.filename),
+            volume: self.volume,
+            handle: Some(object.handle),
+        }
+    }
+}
+
 impl Android {
     #[must_use]
     pub fn new(location: u64) -> Self {
@@ -148,6 +167,7 @@ impl Android {
             reaching: connect(location),
             volumes: Vec::new(),
             objects: HashMap::new(),
+            folders: HashMap::new(),
         }
     }
 
@@ -193,19 +213,28 @@ impl Android {
         let (volume, inside) = volumes
             .find_map(|(index, volume)| Some((index, path.strip_prefix(&volume.name).ok()?)))
             .ok_or(Error::Changed)?;
-        let mut folder = Folder {
-            path: PathBuf::new(),
-            volume,
-            handle: None,
-        };
-        for name in inside {
-            let children = self.children(&folder, &mut || Ok(()))?;
-            let is_named = |object: &&ObjectInfo| object.filename.as_str() == name;
-            let object = children.objects.iter().find(is_named);
-            folder.handle = Some(object.ok_or(Error::Changed)?.handle);
-        }
-        let handle = folder.handle.ok_or(Error::Changed)?;
+        let found = self.follow(volume, inside, &mut || Ok(()))?;
+        let handle = found.and_then(|found| found.handle);
+        let handle = handle.ok_or(Error::Changed)?;
         Ok(Object { volume, handle })
+    }
+
+    fn follow(
+        &self,
+        volume: usize,
+        path: &Path,
+        on_object: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Option<Folder>> {
+        let mut folder = Folder::root(volume);
+        for name in path {
+            let children = self.children(&folder, on_object)?;
+            let is_named = |object: &&ObjectInfo| object.filename.as_str() == name;
+            let Some(object) = children.objects.iter().find(is_named) else {
+                return Ok(None);
+            };
+            folder = folder.inside(object);
+        }
+        Ok(Some(folder))
     }
 
     fn free_name(&self, description: &str) -> String {
@@ -249,6 +278,15 @@ struct Children {
     is_complete: bool,
 }
 
+impl Children {
+    fn folders(&self) -> impl Iterator<Item = &ObjectInfo> {
+        self.objects.iter().filter(|object| {
+            let name = OsStr::new(&object.filename);
+            object.is_folder() && is_name(name) && !is_hidden(name)
+        })
+    }
+}
+
 impl Source for Android {
     fn reach(&mut self) -> Result<Option<Obstacle>> {
         let found = self.find_volumes();
@@ -261,47 +299,74 @@ impl Source for Android {
         }
     }
 
-    fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {
+    fn folders(
+        &mut self,
+        parent: &Path,
+        on_found: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Vec<PathBuf>> {
+        if let Some(known) = self.folders.get(parent) {
+            return Ok(known.iter().cloned().collect());
+        }
+        let mut found = BTreeSet::new();
+        for volume in 0..self.volumes.len() {
+            let count = u64::try_from(found.len()).unwrap_or(u64::MAX);
+            let on_object = &mut || on_found(count);
+            if let Some(folder) = self.follow(volume, parent, on_object)? {
+                let children = self.children(&folder, on_object)?;
+                found.extend(children.folders().map(|child| folder.inside(child).path));
+            }
+        }
+        self.folders.insert(parent.to_owned(), found.clone());
+        Ok(found.into_iter().collect())
+    }
+
+    fn list(
+        &mut self,
+        scanned: &Scanned,
+        on_found: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Listing> {
         let mut listing = Listing::default();
         let mut objects = HashMap::new();
-        let volumes = self.volumes.iter().enumerate();
-        let mut folders: Vec<_> = volumes
-            .map(|(index, volume)| Folder {
-                path: PathBuf::from(&volume.name),
-                volume: index,
-                handle: None,
-            })
-            .collect();
-        while let Some(folder) = folders.pop() {
-            let found = u64::try_from(listing.files.len()).unwrap_or(u64::MAX);
+        self.folders.clear();
+        let mut waiting: Vec<_> = (0..self.volumes.len()).map(Folder::root).collect();
+        while let Some(folder) = waiting.pop() {
+            let volume = self.volumes.get(folder.volume).ok_or(Error::Changed)?;
+            let place = Path::new(&volume.name).join(&folder.path);
+            let found = size(&listing.files);
             let children = match self.children(&folder, &mut || on_found(found)) {
                 Ok(children) => children,
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(error) if error.ends_the_import() => return Err(error),
                 Err(_unreadable) => {
-                    listing.left_out.unreadable.push(folder.path);
+                    listing.left_out.unreadable.push(place);
                     continue;
                 }
             };
             if !children.is_complete {
-                listing.left_out.unreadable.push(folder.path.clone());
+                listing.left_out.unreadable.push(place.clone());
+            }
+            let inner: Vec<_> = children
+                .folders()
+                .map(|child| folder.inside(child))
+                .collect();
+            let known = self.folders.entry(folder.path.clone()).or_default();
+            known.extend(inner.iter().map(|child| child.path.clone()));
+            waiting.extend(
+                inner
+                    .into_iter()
+                    .filter(|child| scanned.reaches(&child.path)),
+            );
+            if !scanned.includes(&folder.path) {
+                continue;
             }
             for object in children.objects {
                 let name = OsStr::new(&object.filename);
-                if is_hidden(name) {
+                let path = place.join(name);
+                if is_hidden(name) || (object.is_folder() && is_name(name)) {
                     continue;
                 }
-                let path = folder.path.join(name);
                 if !is_name(name) {
                     listing.left_out.unreadable.push(path);
-                } else if object.is_folder() {
-                    if !PRIVATE.iter().any(|private| path.ends_with(private)) {
-                        folders.push(Folder {
-                            path,
-                            volume: folder.volume,
-                            handle: Some(object.handle),
-                        });
-                    }
                 } else if Class::of(&path).is_some() {
                     let known = Object {
                         volume: folder.volume,

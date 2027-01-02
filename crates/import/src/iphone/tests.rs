@@ -89,7 +89,7 @@ fn watch(muxer: Muxer) -> Receiver<Vec<Connected>> {
 }
 
 fn list(phone: &mut Iphone) -> Listing {
-    let mut listing = phone.list(&mut |_| Ok(())).unwrap();
+    let mut listing = phone.list(&Scanned::everything(), &mut |_| Ok(())).unwrap();
     listing
         .files
         .sort_by(|one, other| one.path.cmp(&other.path));

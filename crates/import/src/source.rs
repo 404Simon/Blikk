@@ -1,9 +1,10 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::LeftOut;
+use blikk_core::scanned::Scanned;
 use serde::{Deserialize, Serialize};
 
 use crate::excerpt::Excerpt;
@@ -119,7 +120,16 @@ pub enum Obstacle {
 
 pub trait Source {
     fn reach(&mut self) -> Result<Option<Obstacle>>;
-    fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing>;
+    fn list(
+        &mut self,
+        scanned: &Scanned,
+        on_found: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Listing>;
+    fn folders(
+        &mut self,
+        parent: &Path,
+        on_found: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Vec<PathBuf>>;
     fn read(
         &mut self,
         file: &SourceFile,

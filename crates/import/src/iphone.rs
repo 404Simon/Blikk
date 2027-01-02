@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use blikk_core::fingerprint::Fingerprint;
+use blikk_core::scanned::Scanned;
 use blikk_library::class::{Class, kind};
 use blikk_library::scan::is_hidden;
 use plist::Dictionary;
@@ -142,7 +143,15 @@ impl Source for Iphone {
         }
     }
 
-    fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {
+    fn folders(&mut self, _: &Path, _: &mut dyn FnMut(u64) -> Result<()>) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+
+    fn list(
+        &mut self,
+        _: &Scanned,
+        on_found: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Listing> {
         let files = self.files()?;
         let mut listing = Listing::default();
         let mut folders = PHOTOS.map(PathBuf::from).to_vec();

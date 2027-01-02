@@ -7,6 +7,7 @@ use blikk_core::import::{
 use blikk_core::item::{AlbumId, LibraryId, LocalTime, Presence};
 use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Event, Request, Response, Snapshot};
+use blikk_core::scanned::Scanned;
 use rune::{FileDialogKind, Key, Mods};
 
 use super::bench::{Bench, START, Screen, USUAL, library, photos, snapshot};
@@ -29,6 +30,7 @@ fn import(stage: Stage) -> Import {
         copied: 0,
         failed: 0,
         left_over: 0,
+        scanned: Scanned::everything(),
         left_out: LeftOut::default(),
     }
 }

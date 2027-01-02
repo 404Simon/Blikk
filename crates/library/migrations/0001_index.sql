@@ -61,6 +61,13 @@ CREATE TABLE imported (
 
 CREATE INDEX imported_by_file ON imported (file);
 
+CREATE TABLE scanned_folders (
+    device TEXT NOT NULL,
+    path BLOB NOT NULL,
+    is_scanned INTEGER NOT NULL,
+    PRIMARY KEY (device, path)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE import_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     library INTEGER NOT NULL REFERENCES libraries ON DELETE CASCADE,

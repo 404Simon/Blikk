@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::import::{AlbumChoice, Device, Folder, Import, Shot, ShotId, ShotState, Source};
 use crate::item::{Album, AlbumId, Drive, Item, ItemId, Library, LibraryId};
 use crate::problem::Problem;
+use crate::scanned::Scanned;
 use crate::timeline::Change;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -67,6 +68,8 @@ pub enum Request {
         library: LibraryId,
     },
     LeaveImport,
+    Folders(#[serde(with = "crate::raw")] PathBuf),
+    Scan(Scanned),
     Preview(ShotId),
     Copy(Copy),
     ContinueCopying,
@@ -89,6 +92,7 @@ pub enum Response {
     Opened(Opened),
     Located(#[serde(with = "crate::raw")] PathBuf),
     FolderChosen(Folder),
+    Folders(#[serde(with = "crate::raw")] Vec<PathBuf>),
     Previewed(#[serde(with = "crate::raw")] PathBuf),
 }
 

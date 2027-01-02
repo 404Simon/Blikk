@@ -11,6 +11,7 @@ use blikk_core::import::{Device, Folder, ShotId, ShotKind, ShotState, Stage};
 use blikk_core::item::LibraryId;
 use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Request, Response};
+use blikk_core::scanned::Scanned;
 use gstreamer::prelude::*;
 
 use crate::bench::{Bench, View, photo};
@@ -240,4 +241,53 @@ fn the_log_tells_what_happened_in_a_few_lines() {
     assert!(log.contains("the import from Pixel 8 ended"), "{log}");
     assert!(!log.contains("emulated"), "{log}");
     assert!(log.lines().count() < 40, "{log}");
+}
+
+#[test]
+fn the_chosen_folders_of_a_phone_are_kept_for_the_next_time() {
+    let mut desk = Desk::with_phone(3);
+    let phone = desk.bench.phone();
+    photo(&phone.join("DCIM/Screenshots/a.jpg"), 100);
+    photo(&phone.join("Pictures/Trip/b.jpg"), 120);
+    photo(&phone.join("Pictures/Chat/c.jpg"), 140);
+    desk.open();
+    assert_eq!(desk.missing().len(), 3);
+    let scanned = |desk: &Desk| desk.view.import.as_ref().unwrap().scanned.clone();
+    let device = desk.view.sources[0].device.clone();
+    assert_eq!(scanned(&desk), Scanned::usual(&device));
+
+    let folders = |desk: &Desk, parent: &str| desk.view.ask(Request::Folders(parent.into()));
+    let expected = |paths: [&str; 2]| Ok(Response::Folders(paths.map(PathBuf::from).to_vec()));
+    assert_eq!(folders(&desk, ""), expected(["DCIM", "Pictures"]));
+    let inside = ["Pictures/Chat", "Pictures/Trip"];
+    assert_eq!(folders(&desk, "Pictures"), expected(inside));
+
+    let mut chosen = scanned(&desk);
+    chosen.set(Path::new("Pictures"), true);
+    chosen.set(Path::new("Pictures/Chat"), false);
+    desk.view.ask(Request::Scan(chosen.clone())).unwrap();
+    desk.view.wait_until("listing the chosen folders", |view| {
+        stage(view) == Some(&Stage::Ready) && view.shots.len() == 4
+    });
+    assert_eq!(scanned(&desk), chosen);
+    desk.copy(desk.missing()[..1].to_vec(), "Trip");
+
+    desk.bench.kill_and_restart();
+    desk.view = desk.bench.view();
+    desk.view
+        .wait_until("seeing the phone again", |view| !view.sources.is_empty());
+    desk.open();
+    assert_eq!(scanned(&desk), chosen);
+    assert_eq!(desk.view.shots.len(), 4);
+    assert_eq!(desk.missing().len(), 3);
+}
+
+#[test]
+fn a_phone_is_never_scanned_for_nothing() {
+    let mut desk = Desk::with_phone(3);
+    let nothing = Request::Scan(Scanned::default());
+    assert_eq!(desk.view.ask(nothing.clone()), Err(Problem::NoImport));
+    desk.open();
+    assert_eq!(desk.view.ask(nothing), Err(Problem::NoImport));
+    assert_eq!(desk.missing().len(), 3);
 }

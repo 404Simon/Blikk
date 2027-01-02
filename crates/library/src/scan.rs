@@ -5,6 +5,8 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use blikk_core::scanned::Scanned;
+
 use crate::class::{Class, kind};
 use crate::reconcile::{Found, Stamp};
 use crate::scope::Scopes;
@@ -27,9 +29,14 @@ pub struct Scan {
 }
 
 pub fn scan(root: &Path, scopes: &Scopes) -> io::Result<Scan> {
+    scan_chosen(root, scopes, &Scanned::everything())
+}
+
+pub fn scan_chosen(root: &Path, scopes: &Scopes, scanned: &Scanned) -> io::Result<Scan> {
     fs::metadata(root)?;
     let mut walk = Walk {
         root,
+        scanned,
         has_stable_inodes: has_stable_inodes(root)?,
         scan: Scan::default(),
     };
@@ -67,6 +74,7 @@ fn is_gone(error: &io::Error) -> bool {
 
 struct Walk<'a> {
     root: &'a Path,
+    scanned: &'a Scanned,
     has_stable_inodes: bool,
     scan: Scan,
 }
@@ -108,8 +116,14 @@ impl Walk<'_> {
             return;
         }
         let path = folder.join(name);
+        let is_wanted = self.scanned.includes(folder);
         match entry.file_type() {
-            Ok(entry_kind) if entry_kind.is_dir() => self.folder(&path),
+            Ok(entry_kind) if entry_kind.is_dir() => {
+                if self.scanned.reaches(&path) {
+                    self.folder(&path);
+                }
+            }
+            Ok(_) | Err(_) if !is_wanted => {}
             Ok(entry_kind) if entry_kind.is_file() && Class::of(&path).is_none() => {
                 *self.scan.others.entry(kind(&path)).or_default() += 1;
             }

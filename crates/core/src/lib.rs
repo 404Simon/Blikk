@@ -7,4 +7,5 @@ pub mod paths;
 pub mod problem;
 pub mod protocol;
 pub mod raw;
+pub mod scanned;
 pub mod timeline;

@@ -16,6 +16,7 @@ use crate::store::Store;
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::{AlbumChoice, Device};
 use blikk_core::item::{Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Size};
+use blikk_core::scanned::Scanned;
 use blikk_core::timeline::Timeline;
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -495,4 +496,28 @@ proptest! {
         let fresh: Vec<_> = bench.items().iter().map(|item| Item { library, ..item.clone() }).collect();
         prop_assert_eq!(updated, (bench.files(), without_ids(&fresh)));
     }
+}
+
+#[test]
+fn every_device_keeps_its_own_folders() {
+    let mut bench = Bench::new();
+    let [one, two] = ["one", "two"].map(|id| Device::Android { id: id.to_owned() });
+    assert_eq!(bench.store.scanned(&one).unwrap(), None);
+
+    let mut chosen = Scanned::usual(&one);
+    chosen.set(Path::new("Pictures/Screenshots"), true);
+    bench.store.set_scanned(&one, &chosen).unwrap();
+    bench
+        .store
+        .set_scanned(&two, &Scanned::everything())
+        .unwrap();
+    assert_eq!(bench.store.scanned(&one).unwrap(), Some(chosen.clone()));
+
+    chosen.set(Path::new("DCIM"), false);
+    bench.store.set_scanned(&one, &chosen).unwrap();
+    assert_eq!(bench.store.scanned(&one).unwrap(), Some(chosen));
+    assert_eq!(
+        bench.store.scanned(&two).unwrap(),
+        Some(Scanned::everything())
+    );
 }
