@@ -16,6 +16,7 @@ pub enum Problem {
     Busy,
     Full,
     MissingSpace { bytes: u64 },
+    ComputerFull { bytes: u64 },
     Unwritable,
     FolderInLibrary { library: String },
     FolderOutside,

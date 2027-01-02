@@ -23,6 +23,7 @@ use crate::shell::{MARGIN, Scene, photos_width};
 use crate::state::{Route, State};
 use crate::texts::{number, say, say_count};
 use crate::theme::{self, CONTROL, Palette, RADIUS, TILE_RADIUS};
+use crate::viewer::Target;
 use crate::widgets::{Look, busy_bar, button, icon_button, pressable, progress};
 
 const TITLE: f32 = 60.0;
@@ -122,7 +123,9 @@ impl Tiled for Shot {
             .radius(TILE_RADIUS)
             .hover_group()
             .child(face)
-            .children(kind.map(|icon| grid::badge(icon, None)))
+            .children(
+                kind.map(|icon| grid::badge(icon, None).pin(None, Some(6.0), Some(6.0), None)),
+            )
             .children(badge.map(|icon| {
                 el().pin(Some(6.0), None, None, Some(6.0))
                     .size(22.0, 22.0)
@@ -135,7 +138,24 @@ impl Tiled for Shot {
                     })
                     .inert()
                     .child(icon.draw(12.0).color(p.on_accent))
-            }));
+            }))
+            .child(
+                icon_button(
+                    Color::WHITE,
+                    &format!("view-{}", id.0),
+                    Icon::Eye,
+                    say!("import.view"),
+                )
+                .help_keys([say!("key.enter")])
+                .tab_index(-1)
+                .pin(None, None, Some(4.0), Some(4.0))
+                .fill(Color::BLACK.alpha(0.55))
+                .hover_fill(Color::BLACK.alpha(0.8))
+                .group_opacity(0.0, 1.0)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.open_viewer(Target::Shot(id), tx);
+                }),
+            );
         let element = match &self.state {
             ShotState::Failed(problem) => element.help(words(problem)),
             ShotState::New | ShotState::Known | ShotState::Waiting | ShotState::Copied => element,

@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use blikk_core::client::Answer;
+use blikk_core::import::Shot;
 use blikk_core::item::{
     Album, AlbumId, Drive, Item, ItemId, Library, LibraryId, LocalTime, Presence,
 };
@@ -24,7 +25,7 @@ use crate::scroll::Scroll;
 use crate::selection::Selection;
 use crate::shell::{self, MARGIN};
 use crate::texts::say;
-use crate::viewer::{Sound, Viewer};
+use crate::viewer::{Sound, Target, Viewer};
 use crate::{import_page, photos, welcome};
 
 const TOAST_SECONDS: f64 = 5.0;
@@ -285,11 +286,7 @@ impl State {
         self.hidden = self.count_hidden(members.as_ref());
         self.covers = self.find_covers(&online);
         self.selection.keep_shown(&self.shown);
-        if let Some(viewer) = &self.viewer
-            && self.position(viewer.item).is_none()
-        {
-            self.close_viewer(tx);
-        }
+        self.close_lost_viewer(tx);
         self.arrange(held, tx);
     }
 
@@ -357,8 +354,9 @@ impl State {
         self.layout.rows.get(self.layout.row_of(index)?)
     }
 
-    pub(crate) fn reveal(&self, item: ItemId, tx: &mut Tx) {
-        let Some(row) = self.position(item).and_then(|index| self.row_of(index)) else {
+    pub(crate) fn reveal(&self, target: Target, tx: &mut Tx) {
+        let index = self.place_of(target);
+        let Some(row) = index.and_then(|index| self.row_of(index)) else {
             return;
         };
         let top = f64::from(self.heading) + row.top;
@@ -368,7 +366,11 @@ impl State {
             self.scroll
                 .jump((top - (window - height) / 2.0).max(0.0), tx);
         }
-        tx.focus_when_shown(Item::key(item), false);
+        let key = match target {
+            Target::Item(item) => Item::key(item),
+            Target::Shot(shot) => Shot::key(shot),
+        };
+        tx.focus_when_shown(key, false);
     }
 
     fn held_item(&self) -> Option<Held> {
@@ -397,6 +399,13 @@ impl State {
 
     pub(crate) fn position(&self, item: ItemId) -> Option<usize> {
         self.shown.iter().position(|shown| shown.id == item)
+    }
+
+    pub(crate) fn place_of(&self, target: Target) -> Option<usize> {
+        match target {
+            Target::Item(item) => self.position(item),
+            Target::Shot(shot) => self.importing.position(shot),
+        }
     }
 
     pub(crate) fn resize(&mut self, width: f32, height: f32, tx: &mut Tx) {
@@ -442,7 +451,7 @@ impl State {
         } else if tx.mods().ctrl || !self.selection.is_empty() {
             self.selection.toggle(item);
         } else {
-            self.open_viewer(item, tx);
+            self.open_viewer(Target::Item(item), tx);
         }
     }
 

@@ -36,6 +36,7 @@ icons! {
     Close => LuX,
     Drive => LuUsb,
     Edit => LuPencil,
+    Eye => LuEye,
     Folder => LuFolder,
     FullScreen => LuMaximize,
     Import => LuImport,

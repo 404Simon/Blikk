@@ -8,13 +8,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use blikk_core::import::{Device, Folder, ShotId, ShotKind, ShotState, Stage};
-use blikk_core::item::LibraryId;
+use blikk_core::item::{LibraryId, Size};
 use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Request, Response};
 use blikk_core::scanned::Scanned;
 use gstreamer::prelude::*;
 
-use crate::bench::{Bench, View, photo};
+use crate::bench::{Bench, View, photo, wait_until};
 
 struct Desk {
     bench: Bench,
@@ -178,6 +178,92 @@ fn previews_come_from_the_phone_even_while_it_copies() {
     });
     let previews = fs::read_dir(desk.bench.paths.cache.join("import")).unwrap();
     assert_eq!(previews.count(), 40);
+}
+
+#[test]
+fn photos_and_videos_are_opened_before_they_are_imported() {
+    let mut desk = Desk::with_phone(1);
+    let camera = desk.bench.phone().join("DCIM/Camera");
+    let film: Vec<u8> = (0..=u8::MAX).cycle().take(20_000_000).collect();
+    fs::write(camera.join("film.mp4"), &film).unwrap();
+    desk.open();
+    let of_kind = |kind| {
+        let mut shots = desk.view.shots.iter();
+        shots.find(|shot| shot.kind == kind).unwrap().id
+    };
+
+    let (photo, size) = desk.view.open_shot(of_kind(ShotKind::Photo)).unwrap();
+    assert_eq!(
+        size,
+        Some(Size {
+            width: 64,
+            height: 48
+        })
+    );
+    assert_eq!(photo.display, photo.file);
+    assert_eq!(
+        fs::read(&photo.file).unwrap(),
+        fs::read(camera.join("0.jpg")).unwrap()
+    );
+    let (video, _) = desk.view.open_shot(of_kind(ShotKind::Video)).unwrap();
+    assert_eq!(video.bytes, 20_000_000);
+    assert!(fs::read(&video.file).unwrap() == film);
+    assert!(video.file.starts_with(&desk.bench.paths.cache));
+    assert!(desk.bench.contents().is_empty());
+
+    desk.view.ask(Request::LeaveImport).unwrap();
+    wait_until("removing what was opened", || !video.file.exists());
+}
+
+#[test]
+fn only_what_was_opened_last_is_kept() {
+    let mut desk = Desk::with_phone(20);
+    desk.open();
+    let opened: Vec<_> = desk
+        .missing()
+        .into_iter()
+        .map(|shot| desk.view.open_shot(shot).unwrap().0.file)
+        .collect();
+
+    let kept = opened.iter().filter(|file| file.exists()).count();
+    assert_eq!(kept, 6);
+    assert!(opened[19].exists());
+    let again = desk.view.open_shot(desk.missing()[0]).unwrap().0.file;
+    assert!(again.exists());
+
+    desk.bench.kill_and_restart();
+    wait_until("tidying up", || !again.exists());
+}
+
+#[test]
+fn a_video_is_opened_while_others_are_copied() {
+    let mut desk = Desk::with_phone(1);
+    for name in ["a.mp4", "b.mp4"] {
+        let film = desk.bench.phone().join("DCIM/Camera").join(name);
+        fs::File::create(film).unwrap().set_len(60_000_000).unwrap();
+    }
+    desk.open();
+    let videos: Vec<_> = desk
+        .view
+        .shots
+        .iter()
+        .filter(|shot| shot.kind == ShotKind::Video)
+        .map(|shot| shot.id)
+        .collect();
+    desk.view
+        .ask(Request::Copy(Copy {
+            shots: vec![videos[0]],
+            folder: None,
+            album: None,
+        }))
+        .unwrap();
+
+    let (video, _) = desk.view.open_shot(videos[1]).unwrap();
+    assert_eq!(fs::metadata(video.file).unwrap().len(), 60_000_000);
+    desk.view.wait_until("the end of the copy", |view| {
+        let import = view.import.as_ref().unwrap();
+        import.copied == 1 && import.copying.is_none()
+    });
 }
 
 #[test]

@@ -63,6 +63,8 @@ pub(crate) enum Error {
     NoImport,
     #[error("the library has no space for this, {0} bytes are missing")]
     Full(u64),
+    #[error("the computer has no space for this, {0} bytes are missing")]
+    ComputerFull(u64),
     #[error(transparent)]
     BadFolder(#[from] BadFolder),
     #[error(transparent)]
@@ -96,6 +98,7 @@ impl Error {
             },
             Self::NoImport | Self::Device(Failure::Cancelled) => Problem::NoImport,
             Self::Full(bytes) => Problem::MissingSpace { bytes: *bytes },
+            Self::ComputerFull(bytes) => Problem::ComputerFull { bytes: *bytes },
             Self::BadFolder(folder) => (*folder).into(),
             Self::Drive(drives::Error::Bus(_)) => Problem::DriveClosed,
             Self::Device(Failure::Broken(fault) | Failure::Skipped(fault)) => fault.problem.clone(),
@@ -306,6 +309,7 @@ impl Hub {
             Request::Folders(parent) => return hub.folders(parent).map(Response::Folders),
             Request::Scan(scanned) => hub.scan(scanned)?,
             Request::Preview(shot) => return hub.preview(shot).map(Response::Previewed),
+            Request::OpenShot(shot) => return hub.open_shot(shot),
             Request::Copy(copy) => hub.copy(copy)?,
             Request::ContinueCopying => hub.continue_copying()?,
             Request::StopCopying => hub.stop_copying()?,
@@ -494,7 +498,7 @@ impl Hub {
     }
 
     fn display(&self, id: ItemId, files: &Files, file: &Path) -> Result<PathBuf, Error> {
-        if Class::of(file) == Some(Class::Video) || blikk_media::is_shown_directly(file)? {
+        if is_shown_directly(file)? {
             return Ok(file.to_owned());
         }
         let target = self.cached(cache::DISPLAY, id, files, "jpg");
@@ -566,6 +570,10 @@ impl Hub {
             }
         }
     }
+}
+
+pub(crate) fn is_shown_directly(file: &Path) -> io::Result<bool> {
+    Ok(Class::of(file) == Some(Class::Video) || blikk_media::is_shown_directly(file)?)
 }
 
 pub(crate) struct Listening {

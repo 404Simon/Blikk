@@ -73,6 +73,7 @@ impl<'a> Session<'a> {
         self.describe();
         let samples = self.samples();
         self.preview(&samples);
+        self.look_at(&samples);
         self.copy(&samples);
         self.inspect();
         let rest = self.unplug_while_copying();
@@ -208,6 +209,27 @@ impl<'a> Session<'a> {
             shots.len(),
             start.elapsed().as_secs_f32(),
             slowest.as_secs_f32(),
+            counted(&failures),
+        );
+        self.owner.tell(&words);
+    }
+
+    fn look_at(&mut self, shots: &[ShotId]) {
+        let start = Instant::now();
+        let mut bytes = 0;
+        let mut failures = Vec::new();
+        for id in shots {
+            match self.view.open_shot(*id) {
+                Ok((opened, _)) => bytes += opened.bytes,
+                Err(reason) => failures.push(format!("{:?}: {reason:?}", self.shot(*id).kind)),
+            }
+        }
+        let words = format!(
+            "Opened {} of {} items in full, {} MB in {:.1} s, failures: {:?}",
+            shots.len() - failures.len(),
+            shots.len(),
+            bytes / 1_000_000,
+            start.elapsed().as_secs_f32(),
             counted(&failures),
         );
         self.owner.tell(&words);
@@ -418,6 +440,7 @@ fn assert_has_worked(told: &[String]) {
         has("12 photos, 0 photos with a clip, 12 videos"),
         "{told:#?}"
     );
+    assert!(has("Opened 16 of 16 items in full"), "{told:#?}");
     assert!(has("Copied and verified 16 items"), "{told:#?}");
     assert!(has("The library shows 8 of 16 copies"), "{told:#?}");
     assert!(has("The import ended: Disconnected"), "{told:#?}");

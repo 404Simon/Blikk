@@ -9,11 +9,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use blikk_core::client::{Answer, Client, Listener};
-use blikk_core::import::{Import, Shot, Source};
-use blikk_core::item::{Album, Drive, Item, Library, LibraryId, Presence, Thumbnail};
+use blikk_core::import::{Import, Shot, ShotId, Source};
+use blikk_core::item::{Album, Drive, Item, Library, LibraryId, Presence, Size, Thumbnail};
 use blikk_core::paths::Paths;
 use blikk_core::problem::Problem;
-use blikk_core::protocol::{Event, Request, Response};
+use blikk_core::protocol::{Event, Opened, Request, Response};
 use blikk_core::timeline::Timeline;
 use blikk_import::emulator::android::PHONE;
 use blikk_import::emulator::iphone::Iphone;
@@ -79,6 +79,21 @@ impl View {
         answer
             .recv_timeout(self.patience)
             .unwrap_or(Err(Problem::Unresponsive))
+    }
+
+    pub(crate) fn open_shot(&self, shot: ShotId) -> Result<(Opened, Option<Size>), Problem> {
+        let mut before = 0;
+        loop {
+            let answer = self.ask(Request::OpenShot(shot))?;
+            if let Response::ShotOpened { opened, size } = answer {
+                return Ok((opened, size));
+            }
+            let Response::Arriving { done, total } = answer else {
+                panic!("{answer:?}");
+            };
+            assert!(before < done && done < total, "{before} {done} {total}");
+            before = done;
+        }
     }
 
     pub(crate) fn leave_right_after(self, request: Request) {

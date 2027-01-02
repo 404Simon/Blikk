@@ -36,6 +36,7 @@ use crate::drives;
 use crate::hub::{Error, Hub, State, named};
 use crate::keeper::is_empty;
 use crate::launcher::helper;
+use crate::openings::Openings;
 use crate::shots::{Seen, Shots, original};
 use crate::worker::{Outcome, Task};
 
@@ -100,6 +101,7 @@ impl Previews for Meanwhile<'_> {
 pub(crate) struct Listed {
     pub(crate) address: Address,
     pub(crate) shots: Shots,
+    pub(crate) openings: Openings,
 }
 
 enum Step {
@@ -319,7 +321,11 @@ impl Session {
         hub.change_import(self, |import| import.left_out = listing.left_out);
         let shots = Shots::group(listing.files);
         self.recognise(hub, &shots, importer)?;
-        let listed = Arc::new(Listed { address, shots });
+        let listed = Arc::new(Listed {
+            address,
+            shots,
+            openings: Openings::default(),
+        });
         *lock(&self.listed) = Some(Arc::clone(&listed));
         Ok(hub.show_shots(self, &listed.shots)?)
     }

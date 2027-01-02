@@ -6,9 +6,9 @@ use blikk_core::import::{
     AlbumChoice, Copying, Device, Folder, Import, LeftOut, Shot, ShotId, ShotKind, ShotState,
     Source, Stage,
 };
-use blikk_core::item::{AlbumId, LibraryId, LocalTime, Presence};
+use blikk_core::item::{AlbumId, LibraryId, LocalTime, Presence, Size};
 use blikk_core::problem::Problem;
-use blikk_core::protocol::{Copy, Event, Request, Response, Snapshot};
+use blikk_core::protocol::{Copy, Event, Opened, Request, Response, Snapshot};
 use blikk_core::scanned::Scanned;
 use rune::a11y::{Role, Toggled};
 use rune::{FileDialogKind, Key, Mods};
@@ -192,6 +192,11 @@ fn every_step_of_an_import_is_accessible_and_fits_the_window() {
         check(&bench, "shots");
         bench.click("toggle-known");
         check(&bench, "known shots");
+        view(&mut bench, 0);
+        bench.answer(Ok(arriving(3_000_000)));
+        check(&bench, "opening a shot");
+        assert_eq!(opened_shot(&mut bench), Some(0));
+        bench.press(Key::Escape);
         bench.click("import-all");
         check(&bench, "import dialog");
         bench.click("one-folder");
@@ -873,9 +878,142 @@ fn arrow_keys_walk_through_the_shots() {
         bench.press(Key::Right);
         let shot = bench.element(&format!("shot-{id}"));
         assert!(shot.is_some_and(|shot| shot.focused), "shot {id}");
-        bench.press(Key::Enter);
+        bench.press(Key::Text(" ".to_owned()));
     }
     assert!(bench.shows("1 selected"));
+}
+
+fn view(bench: &mut Bench, shot: u32) {
+    bench.click(&format!("view-{shot}"));
+    assert_eq!(opened_shot(bench), Some(shot));
+}
+
+fn opened_shot(bench: &mut Bench) -> Option<u32> {
+    let requests = bench.waiting_requests();
+    let mut shots = requests.into_iter().filter_map(|request| {
+        if let Request::OpenShot(ShotId(shot)) = request {
+            return Some(shot);
+        }
+        assert!(matches!(request, Request::Preview(_)), "{request:?}");
+        None
+    });
+    let shot = shots.next();
+    assert_eq!(shots.next(), None);
+    shot
+}
+
+const fn arriving(done: u64) -> Response {
+    Response::Arriving {
+        done,
+        total: 12_000_000,
+    }
+}
+
+fn shot_opened(file: &Path, motion: Option<&Path>) -> Response {
+    Response::ShotOpened {
+        opened: Opened {
+            file: file.to_owned(),
+            display: file.to_owned(),
+            motion: motion.map(Path::to_owned),
+            bytes: 12_000_000,
+        },
+        size: Some(Size {
+            width: 4000,
+            height: 3000,
+        }),
+    }
+}
+
+#[test]
+fn a_shot_is_looked_at_and_selected_before_it_is_imported() {
+    let mut bench = listed();
+    view(&mut bench, 0);
+    assert!(bench.has("viewed-shot-0"));
+    assert!(bench.rt.state.importing.selection.is_empty());
+
+    for megabytes in [4, 8] {
+        bench.answer(Ok(arriving(megabytes * 1_000_000)));
+        assert!(bench.shows(&format!("Loading {megabytes}.0 MB of 12.0 MB")));
+        assert_eq!(opened_shot(&mut bench), Some(0));
+    }
+    bench.answer(Ok(shot_opened(Path::new("/tmp/0.jpg"), None)));
+    assert!(!bench.has("arriving"));
+    assert!(!bench.has("play-live"));
+
+    bench.click("viewer-select");
+    bench.press(Key::Escape);
+    assert!(!bench.has("viewer"));
+    assert!(bench.element("shot-0").unwrap().focused);
+    let selection = &bench.rt.state.importing.selection;
+    assert!(selection.contains(ShotId(0)) && selection.len() == 1);
+}
+
+#[test]
+fn neighbours_are_opened_after_the_shot_but_never_whole_videos() {
+    let mut bench = listed();
+    view(&mut bench, 1);
+    let photo = Path::new("/tmp/1.jpg");
+    bench.answer(Ok(shot_opened(photo, Some(Path::new("/tmp/1.mov")))));
+    assert!(bench.has("play-live"));
+    assert_eq!(opened_shot(&mut bench), Some(0));
+
+    bench.press(Key::Right);
+    assert!(bench.has("viewed-shot-2"));
+    assert_eq!(opened_shot(&mut bench), Some(2));
+}
+
+#[test]
+fn a_shot_that_is_left_is_not_loaded_any_further() {
+    let mut bench = listed();
+    view(&mut bench, 2);
+    bench.press(Key::Escape);
+    bench.answer(Ok(arriving(4_000_000)));
+
+    assert!(!bench.has("viewer"));
+    assert_eq!(opened_shot(&mut bench), None);
+}
+
+#[test]
+fn a_video_on_a_phone_plays_once_it_is_there() {
+    let mut bench = listed();
+    let file = bench.video();
+    view(&mut bench, 2);
+    bench.answer(Ok(shot_opened(&file, None)));
+
+    assert!(bench.shows("0:00 / 0:03"));
+}
+
+#[test]
+fn the_keyboard_opens_the_shot_it_is_on() {
+    let mut bench = listed();
+    bench.rt.update(|_, tx| tx.focus("shot-0", false));
+    bench.settle();
+    bench.press(Key::Right);
+    bench.press(Key::Enter);
+
+    assert!(bench.has("viewed-shot-1"));
+    assert!(bench.rt.state.importing.selection.is_empty());
+}
+
+#[test]
+fn a_shot_closes_when_the_phone_is_gone() {
+    let mut bench = listed();
+    view(&mut bench, 0);
+    bench.tell(Event::Shots(Vec::new()));
+    bench.tell(Event::Import(Some(import(Stage::Failed(
+        Problem::Disconnected,
+    )))));
+
+    assert!(!bench.has("viewer"));
+}
+
+#[test]
+fn a_shot_that_cannot_be_opened_says_why() {
+    let mut bench = listed();
+    view(&mut bench, 0);
+    bench.answer(Err(Problem::ComputerFull { bytes: 5_000_000 }));
+
+    assert!(bench.shows("This computer has no space for the preview, 5.0 MB are missing"));
 }
 
 #[test]

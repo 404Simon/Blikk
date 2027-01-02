@@ -8,6 +8,9 @@ pub(crate) fn words(problem: &Problem) -> String {
         Problem::MissingSpace { bytes } => {
             return say!("problem.missing_space", size = bytes_label(*bytes));
         }
+        Problem::ComputerFull { bytes } => {
+            return say!("problem.computer_full", size = bytes_label(*bytes));
+        }
         Problem::FolderInLibrary { library } => {
             return say!("problem.folder_in_library", library = library);
         }

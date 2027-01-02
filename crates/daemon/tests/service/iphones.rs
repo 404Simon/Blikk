@@ -93,6 +93,14 @@ fn photos_and_live_photos_are_copied_once_the_iphone_is_trusted() {
         panic!("there is no preview");
     };
     assert!(image::open(preview).is_ok());
+    let clips: Vec<_> = desk
+        .view
+        .shots
+        .iter()
+        .filter_map(|shot| desk.view.open_shot(shot.id).unwrap().0.motion)
+        .collect();
+    assert_eq!(clips.len(), 1);
+    assert_eq!(fs::read(&clips[0]).unwrap(), b"the second around it");
 
     desk.copy_all();
     desk.wait_until_copied(2);

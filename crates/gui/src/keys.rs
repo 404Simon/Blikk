@@ -1,10 +1,11 @@
-use blikk_core::import::Shot;
+use blikk_core::import::{Shot, ShotId};
 use blikk_core::item::Item;
 use rune::{Key, KeyEvent, Mods, Tx};
 
 use crate::grid::{CHECK_KEY, DAY_KEY, Tiled};
 use crate::layout::{Layout, RowStep};
 use crate::state::{Route, State};
+use crate::viewer::Target;
 
 const ZOOM_STEP: f32 = 1.5;
 
@@ -46,6 +47,11 @@ pub(crate) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+fn focused_shot(tx: &Tx) -> Option<ShotId> {
+    let number = tx.focused()?.strip_prefix(Shot::KEY)?;
+    number.parse().ok().map(ShotId)
+}
+
 fn in_import(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.is_command('a') {
         s.select_missing_shots();
@@ -53,6 +59,12 @@ fn in_import(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if event.mods != Mods::default() {
         return false;
+    }
+    if event.key == Key::Enter
+        && let Some(shot) = focused_shot(tx)
+    {
+        s.open_viewer(Target::Shot(shot), tx);
+        return true;
     }
     if event.key == Key::Escape && !s.importing.selection.is_empty() {
         s.importing.selection.clear();

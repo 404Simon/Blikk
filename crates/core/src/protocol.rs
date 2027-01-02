@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::import::{AlbumChoice, Device, Folder, Import, Shot, ShotId, ShotState, Source};
-use crate::item::{Album, AlbumId, Drive, Item, ItemId, Library, LibraryId};
+use crate::item::{Album, AlbumId, Drive, Item, ItemId, Library, LibraryId, Size};
 use crate::problem::Problem;
 use crate::scanned::Scanned;
 use crate::timeline::Change;
@@ -71,6 +71,7 @@ pub enum Request {
     Folders(#[serde(with = "crate::raw")] PathBuf),
     Scan(Scanned),
     Preview(ShotId),
+    OpenShot(ShotId),
     Copy(Copy),
     ContinueCopying,
     StopCopying,
@@ -94,6 +95,8 @@ pub enum Response {
     FolderChosen(Folder),
     Folders(#[serde(with = "crate::raw")] Vec<PathBuf>),
     Previewed(#[serde(with = "crate::raw")] PathBuf),
+    Arriving { done: u64, total: u64 },
+    ShotOpened { opened: Opened, size: Option<Size> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

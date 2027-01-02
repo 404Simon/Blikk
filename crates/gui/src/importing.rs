@@ -44,7 +44,7 @@ struct Previews {
 enum Preview {
     Asked,
     Drawn(PathBuf),
-    Failed,
+    Failed(Problem),
 }
 
 impl Importing {
@@ -86,8 +86,8 @@ impl Importing {
         self.selection.drop_all(fixed.map(|(id, _)| *id));
         let mut has_moved = false;
         for (id, state) in states {
-            let shown = self.shown.binary_search_by_key(&id, |shot| shot.id);
-            if let Some(shot) = shown.ok().and_then(|index| self.shown.get_mut(index)) {
+            let shown = self.position(id);
+            if let Some(shot) = shown.and_then(|index| self.shown.get_mut(index)) {
                 shot.state.clone_from(&state);
             }
             let index = usize::try_from(id.0).ok();
@@ -111,6 +111,18 @@ impl Importing {
         self.sources
             .retain(|source| source.device != lost.source.device);
         Some(lost)
+    }
+
+    pub(crate) fn position(&self, shot: ShotId) -> Option<usize> {
+        self.shown.binary_search_by_key(&shot, |shot| shot.id).ok()
+    }
+
+    pub(crate) fn has_no_codec_for(&self, shot: ShotId) -> bool {
+        let previews = self.previews.borrow();
+        matches!(
+            previews.known.get(&shot),
+            Some(Preview::Failed(Problem::MissingCodec))
+        )
     }
 
     fn is_closed(&self) -> bool {
@@ -259,6 +271,7 @@ impl State {
 
     pub(crate) fn set_shots(&mut self, shots: Vec<Shot>, tx: &mut Tx) {
         self.importing.set_shots(shots);
+        self.leave_shot(tx);
         self.dialog
             .take_if(|dialog| matches!(dialog, Dialog::Import(_)));
         self.follow_shots(tx);
@@ -266,6 +279,7 @@ impl State {
 
     pub(crate) fn set_shot_states(&mut self, states: Vec<(ShotId, ShotState)>, tx: &mut Tx) {
         if self.importing.set_states(states) {
+            self.close_lost_viewer(tx);
             self.follow_shots(tx);
         }
     }
@@ -292,7 +306,7 @@ impl State {
                     Pictures::preview(pictures, path, height)
                 });
             }
-            Some(Preview::Failed) => return Picture::Failed,
+            Some(Preview::Failed(_)) => return Picture::Failed,
             Some(Preview::Asked) => return Picture::Pending,
             None => {}
         }
@@ -310,7 +324,8 @@ impl State {
                     let is_missing = answer == Err(Problem::MissingCodec);
                     let preview = match answer {
                         Ok(Response::Previewed(path)) => Preview::Drawn(path),
-                        Ok(_) | Err(_) => Preview::Failed,
+                        Ok(_) => Preview::Failed(Problem::Unexpected),
+                        Err(problem) => Preview::Failed(problem),
                     };
                     previews.known.insert(shot, preview);
                     if is_missing && !mem::replace(&mut previews.has_told, true) {

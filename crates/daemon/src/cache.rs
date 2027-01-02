@@ -14,6 +14,7 @@ const THUMBNAILS: &str = "thumbnails";
 pub(crate) const DISPLAY: &str = "display";
 pub(crate) const MOTION: &str = "motion";
 pub(crate) const IMPORT: &str = "import";
+pub(crate) const OPENED: &str = "opened";
 const KEPT: Duration = Duration::from_hours(30 * 24);
 
 pub(crate) fn tidy(hub: &Arc<Hub>) {
@@ -46,6 +47,11 @@ fn remove_leftovers(hub: &Hub, started: SystemTime) -> Result<(), Error> {
             if is_unused || is_leftover {
                 fs::remove_file(&file)?;
             }
+        }
+    }
+    for folder in entries(&cache.join(OPENED))? {
+        if fs::metadata(&folder)?.modified()? < started {
+            fs::remove_dir_all(folder)?;
         }
     }
     Ok(())

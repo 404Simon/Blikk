@@ -124,8 +124,10 @@ mod tests {
 
     #[test]
     fn every_text_is_used() {
-        let sources: String = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
-            .unwrap()
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let sources: String = [root.clone(), root.join("viewer")]
+            .iter()
+            .flat_map(|folder| fs::read_dir(folder).unwrap())
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.is_file())
             .map(|path| fs::read_to_string(path).unwrap())

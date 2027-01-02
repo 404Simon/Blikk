@@ -511,6 +511,17 @@ fn previews_are_drawn_without_touching_the_card() {
 }
 
 #[test]
+fn a_photo_on_a_card_is_opened_where_it_is() {
+    let mut desk = Desk::with_card(1);
+    desk.open();
+
+    let (opened, _) = desk.view.open_shot(desk.view.shots[0].id).unwrap();
+
+    assert_eq!(opened.file, desk.card().join("DCIM/IMG_0.jpg"));
+    assert_eq!(opened.display, opened.file);
+}
+
+#[test]
 fn forgetting_the_library_ends_its_import() {
     let mut desk = Desk::with_card(60);
     desk.open();
