@@ -21,7 +21,7 @@ struct Desk {
 
 impl Desk {
     fn with_phone(photos: u8) -> Self {
-        let bench = Bench::start();
+        let bench = Bench::prepare().with_phone().launch();
         let mut view = bench.view();
         let library = bench.add_library(&view);
         assert_eq!(view.sources.len(), 0);
@@ -144,18 +144,22 @@ fn previews_come_from_the_phone_even_while_it_copies() {
 }
 
 #[test]
-fn an_unplugged_phone_ends_the_import() {
+fn an_unplugged_phone_ends_the_import_until_it_is_back() {
     let mut desk = Desk::with_phone(3);
     desk.open();
-    fs::rename(
-        desk.bench.phone(),
-        desk.bench.phone().with_extension("away"),
-    )
-    .unwrap();
+    let away = desk.bench.phone().with_extension("away");
+    fs::rename(desk.bench.phone(), &away).unwrap();
 
     desk.view.wait_until("ending the import", |view| {
         stage(view) == Some(&Stage::Failed("Pixel 8 was disconnected".to_owned()))
     });
     assert_eq!(desk.view.sources.len(), 0);
     assert!(desk.view.ask(Request::Preview(ShotId(0))).is_err());
+
+    fs::rename(away, desk.bench.phone()).unwrap();
+    desk.view
+        .wait_until("seeing the phone again", |view| !view.sources.is_empty());
+    desk.open();
+    desk.copy(desk.missing(), "Trip");
+    assert_eq!(desk.bench.contents().len(), 3);
 }

@@ -3,20 +3,22 @@
     reason = "these tests act as the owner of a phone"
 )]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use blikk_core::fingerprint::Fingerprint;
-use mtp_rs::mtp::UtcOffset;
+use mtp_rs::mtp::{MtpDevice, UtcOffset};
+use mtp_rs::ptp::ObjectPropertyCode;
 use mtp_rs::virtual_device::{
-    VirtualDeviceConfig, VirtualStorageConfig, force_operation_wedge, register_virtual_device,
-    rekey_virtual_object, unregister_virtual_device,
+    VirtualDeviceConfig, VirtualStorageConfig, force_operation_wedge, force_partial_read_caps,
+    register_virtual_device, rekey_virtual_object, unregister_virtual_device,
 };
 use tempfile::TempDir;
 
-use crate::phone::Phone;
+use crate::phone::{Connected, Phone};
 use crate::process::Address;
 use crate::shelf::Placing;
 use crate::source::{Error, Source, SourceFile};
@@ -245,6 +247,97 @@ fn a_phone_that_stops_answering_ends_the_import() {
 
     let error = phone.list(&mut |_| Ok(())).unwrap_err();
     assert!(matches!(error, Error::Unresponsive) && error.ends_the_import());
+}
+
+#[test]
+fn storages_without_a_usable_name_stay_apart() {
+    let storage = tempfile::tempdir().unwrap();
+    let storages = [("one", "/"), ("two", ""), ("three", "Storage")].map(|(name, description)| {
+        let folder = storage.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.jpg"), name).unwrap();
+        VirtualStorageConfig {
+            description: description.to_owned(),
+            capacity: 1 << 30,
+            backing_dir: folder,
+            read_only: true,
+        }
+    });
+    let emulated = Emulated::with("unnamed", storage, storages.into(), |_| {});
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+
+    let read: BTreeSet<_> = files
+        .iter()
+        .map(|file| read(&mut phone, file).unwrap())
+        .collect();
+    assert_eq!(read, ["one", "two", "three"].map(Vec::from).into());
+}
+
+#[test]
+fn phones_without_a_serial_number_stay_apart() {
+    let phones = [(); 2].map(|()| Emulated::new("", &[("a.jpg", b"sea")]));
+    let connected: BTreeSet<_> = MtpDevice::list_devices()
+        .unwrap()
+        .into_iter()
+        .filter(|device| {
+            phones
+                .iter()
+                .any(|phone| phone.location == device.location_id)
+        })
+        .map(|device| Connected::from(device).id)
+        .collect();
+
+    assert_eq!(connected.len(), 2);
+}
+
+#[test]
+fn a_phone_that_lists_no_dates_is_read_all_the_same() {
+    let emulated = Emulated::configured("dateless", &[("DCIM/a.jpg", b"sea")], |config| {
+        config.prop_list_declined_properties = vec![ObjectPropertyCode::DateModified];
+    });
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+
+    assert_eq!(files[0].modified, None);
+    assert_eq!(read(&mut phone, &files[0]).unwrap(), b"sea");
+}
+
+#[test]
+fn a_phone_that_answers_in_small_pieces_gives_the_same_fingerprint() {
+    let content: Vec<_> = (0_u32..40_000).flat_map(u32::to_le_bytes).collect();
+    let emulated = Emulated::new("pieces", &[("a.mp4", &content)]);
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+    assert!(force_partial_read_caps(emulated.serial, vec![100, 7, 5000]));
+
+    let on_disk = fs::File::open(emulated.storage.path().join("a.mp4")).unwrap();
+    let expected = Fingerprint::of_file(&on_disk).unwrap();
+    assert_eq!(phone.fingerprint(&files[0]).unwrap(), expected);
+}
+
+#[test]
+fn listing_a_large_folder_can_be_stopped_halfway() {
+    let names: Vec<_> = (0..50).map(|number| format!("{number}.jpg")).collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), b"sea".as_slice()))
+        .collect();
+    let emulated = Emulated::new("stopped listing", &files);
+    let mut phone = emulated.open();
+    let mut seen = 0;
+    let stopped = phone.list(&mut |_| {
+        seen += 1;
+        if seen == 10 {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    });
+
+    assert!(matches!(stopped, Err(Error::Cancelled)));
+    assert_eq!(seen, 10);
+    assert_eq!(list(&mut phone).len(), 50);
 }
 
 #[test]

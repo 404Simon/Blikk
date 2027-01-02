@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::convert::Infallible;
 use std::ffi::OsStr;
+use std::iter;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -11,8 +13,8 @@ use futures_executor::{block_on, block_on_stream};
 use jiff::civil;
 use jiff::tz::TimeZone;
 use mtp_rs::mtp::{
-    ByteRange, DateTime, Error as MtpError, FileDownload, HotplugEvent, MtpDevice, MtpDeviceInfo,
-    ObjectHandle, ObjectInfo, Storage, watch_devices,
+    ByteRange, DateTime, Error as MtpError, FileDownload, HotplugEvent, ListingItem, MtpDevice,
+    MtpDeviceInfo, ObjectHandle, ObjectInfo, Storage, watch_devices,
 };
 
 #[cfg(feature = "emulator")]
@@ -34,7 +36,10 @@ pub struct Connected {
 
 impl From<MtpDeviceInfo> for Connected {
     fn from(device: MtpDeviceInfo) -> Self {
-        let serial = device.serial_number.unwrap_or_default();
+        let serial = device
+            .serial_number
+            .filter(|serial| !serial.trim().is_empty());
+        let serial = serial.unwrap_or_else(|| format!("port {:x}", device.location_id));
         let name = [device.product, device.manufacturer]
             .into_iter()
             .flatten()
@@ -64,7 +69,11 @@ fn follow(on_change: &mut dyn FnMut(&[Connected])) -> Result<Infallible> {
     for event in block_on_stream(watch_devices().map_err(explain)?) {
         match event {
             HotplugEvent::Arrived(device) if device.vendor_id != APPLE => {
-                connected.push(device.into());
+                let mut phone = Connected::from(device);
+                if connected.iter().any(|other| other.id == phone.id) {
+                    phone.id = format!("{} port {:x}", phone.id, phone.location);
+                }
+                connected.push(phone);
             }
             HotplugEvent::Arrived(_) => {}
             HotplugEvent::Left(device) => {
@@ -78,76 +87,93 @@ fn follow(on_change: &mut dyn FnMut(&[Connected])) -> Result<Infallible> {
 
 pub struct Phone {
     device: MtpDevice,
-    storages: Vec<Storage>,
+    volumes: Vec<Volume>,
     objects: HashMap<PathBuf, Object>,
+}
+
+struct Volume {
+    name: String,
+    storage: Storage,
 }
 
 #[derive(Clone, Copy)]
 struct Object {
-    storage: usize,
+    volume: usize,
     handle: ObjectHandle,
 }
 
 struct Folder {
     path: PathBuf,
-    storage: usize,
+    volume: usize,
     handle: Option<ObjectHandle>,
 }
 
 impl Phone {
     pub fn open(location: u64) -> Result<Self> {
         #[cfg(feature = "emulator")]
-        emulator::plug_in_again();
+        let location = emulator::plug_in_again().unwrap_or(location);
         let device = block_on(MtpDevice::open_by_location(location)).map_err(explain)?;
         Ok(Self {
             device,
-            storages: Vec::new(),
+            volumes: Vec::new(),
             objects: HashMap::new(),
         })
     }
 
-    fn children(&self, folder: &Folder) -> std::result::Result<Children, MtpError> {
-        let Some(storage) = self.storages.get(folder.storage) else {
-            return Err(MtpError::NotFound);
+    fn children(
+        &self,
+        folder: &Folder,
+        on_object: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Children> {
+        let volume = self.volumes.get(folder.volume).ok_or(Error::Changed)?;
+        let listing = volume.storage.list_objects_stream(folder.handle);
+        let mut listing = block_on(listing).map_err(explain)?;
+        let mut children = Children {
+            objects: Vec::with_capacity(listing.total()),
+            is_complete: true,
         };
-        let found = block_on(storage.collect_objects(folder.handle))?;
-        Ok(Children {
-            objects: found.objects,
-            is_complete: found.skipped.is_empty(),
-        })
-    }
-
-    fn root(&self, storage: usize) -> PathBuf {
-        let name = self
-            .storages
-            .get(storage)
-            .map(|storage| storage.info().description.as_str());
-        let name = name.filter(|name| is_name(name)).unwrap_or("Storage");
-        let is_taken = |other: &Storage| other.info().description == name;
-        if self.storages.iter().take(storage).any(is_taken) {
-            format!("{name} {}", storage + 1).into()
-        } else {
-            name.into()
+        while let Some(item) = block_on(listing.next()) {
+            match item.map_err(explain)? {
+                ListingItem::Object(object) => children.objects.push(object),
+                ListingItem::Skipped(_) => children.is_complete = false,
+            }
+            on_object()?;
         }
+        Ok(children)
     }
 
-    fn find(&self, path: &Path) -> Option<Object> {
-        let storage = (0..self.storages.len()).find(|index| path.starts_with(self.root(*index)))?;
-        let root = self.root(storage);
+    fn find(&self, path: &Path) -> Result<Object> {
+        let mut volumes = self.volumes.iter().enumerate();
+        let (volume, inside) = volumes
+            .find_map(|(index, volume)| Some((index, path.strip_prefix(&volume.name).ok()?)))
+            .ok_or(Error::Changed)?;
         let mut folder = Folder {
-            path: root.clone(),
-            storage,
+            path: PathBuf::new(),
+            volume,
             handle: None,
         };
-        for name in path.strip_prefix(root).ok()? {
-            let children = self.children(&folder).ok()?;
+        for name in inside {
+            let children = self.children(&folder, &mut || Ok(()))?;
             let is_named = |object: &&ObjectInfo| object.filename.as_str() == name;
-            folder.handle = Some(children.objects.iter().find(is_named)?.handle);
+            let object = children.objects.iter().find(is_named);
+            folder.handle = Some(object.ok_or(Error::Changed)?.handle);
         }
-        Some(Object {
-            storage,
-            handle: folder.handle?,
-        })
+        let handle = folder.handle.ok_or(Error::Changed)?;
+        Ok(Object { volume, handle })
+    }
+
+    fn free_name(&self, description: &str) -> String {
+        let name = if is_name(description) {
+            description
+        } else {
+            "Storage"
+        };
+        let is_taken = |name: &String| self.volumes.iter().any(|volume| volume.name == *name);
+        let numbered = (2_u32..).map(|number| format!("{name} {number}"));
+        iter::once(name.to_owned())
+            .chain(numbered)
+            .find(|name| !is_taken(name))
+            .unwrap_or_default()
     }
 
     fn with<T>(
@@ -158,14 +184,14 @@ impl Phone {
         let object = self.objects.get(&file.path).copied();
         let object = object.ok_or(MtpError::NotFound);
         let attempt = |object: Object| {
-            let storage = self.storages.get(object.storage);
-            act(storage.ok_or(MtpError::NotFound)?, object.handle)
+            let volume = self.volumes.get(object.volume);
+            act(&volume.ok_or(MtpError::NotFound)?.storage, object.handle)
         };
         match object.and_then(attempt) {
             Err(MtpError::StaleHandle | MtpError::NotFound) => {}
             result => return result.map_err(explain),
         }
-        let object = self.find(&file.path).ok_or(Error::Changed)?;
+        let object = self.find(&file.path)?;
         let result = attempt(object).map_err(explain);
         self.objects.insert(file.path.clone(), object);
         result
@@ -179,31 +205,35 @@ struct Children {
 
 impl Source for Phone {
     fn is_locked(&mut self) -> Result<bool> {
-        self.storages = block_on(self.device.storages()).map_err(explain)?;
-        Ok(self.storages.is_empty())
+        self.volumes.clear();
+        for storage in block_on(self.device.storages()).map_err(explain)? {
+            let name = self.free_name(&storage.info().description);
+            self.volumes.push(Volume { name, storage });
+        }
+        Ok(self.volumes.is_empty())
     }
 
     fn list(&mut self, on_found: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {
         let mut listing = Listing::default();
         let mut objects = HashMap::new();
-        let mut folders: Vec<_> = (0..self.storages.len())
-            .map(|storage| Folder {
-                path: self.root(storage),
-                storage,
+        let volumes = self.volumes.iter().enumerate();
+        let mut folders: Vec<_> = volumes
+            .map(|(index, volume)| Folder {
+                path: PathBuf::from(&volume.name),
+                volume: index,
                 handle: None,
             })
             .collect();
         while let Some(folder) = folders.pop() {
-            let children = match self.children(&folder) {
+            let found = u64::try_from(listing.files.len()).unwrap_or(u64::MAX);
+            let children = match self.children(&folder, &mut || on_found(found)) {
                 Ok(children) => children,
-                Err(MtpError::NotFound | MtpError::StaleHandle) => continue,
-                Err(error) => match explain(error) {
-                    error if error.ends_the_import() => return Err(error),
-                    _unreadable => {
-                        listing.left_out.unreadable.push(folder.path);
-                        continue;
-                    }
-                },
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(error) if error.ends_the_import() => return Err(error),
+                Err(_unreadable) => {
+                    listing.left_out.unreadable.push(folder.path);
+                    continue;
+                }
             };
             if !children.is_complete {
                 listing.left_out.unreadable.push(folder.path.clone());
@@ -219,27 +249,30 @@ impl Source for Phone {
                     if !PRIVATE.iter().any(|private| path.ends_with(private)) {
                         folders.push(Folder {
                             path,
-                            storage: folder.storage,
+                            volume: folder.volume,
                             handle: Some(object.handle),
                         });
                     }
                 } else if Class::of(&path).is_some() {
                     let known = Object {
-                        storage: folder.storage,
+                        volume: folder.volume,
                         handle: object.handle,
                     };
-                    if objects.insert(path.clone(), known).is_none() {
-                        listing.files.push(SourceFile {
-                            path,
-                            bytes: object.size,
-                            modified: object.modified.and_then(nanoseconds),
-                        });
+                    match objects.entry(path.clone()) {
+                        Entry::Vacant(free) => {
+                            free.insert(known);
+                            listing.files.push(SourceFile {
+                                path,
+                                bytes: object.size,
+                                modified: object.modified.and_then(nanoseconds),
+                            });
+                        }
+                        Entry::Occupied(_) => listing.left_out.unreadable.push(path),
                     }
                 } else {
                     *listing.left_out.kinds.entry(kind(&path)).or_default() += 1;
                 }
             }
-            on_found(u64::try_from(listing.files.len()).unwrap_or(u64::MAX))?;
         }
         self.objects = objects;
         Ok(listing)
@@ -253,10 +286,14 @@ impl Source for Phone {
         let mut download = self.with(file, |storage, handle| {
             block_on(storage.download(handle, ByteRange::Full))
         })?;
-        if download.modified().and_then(nanoseconds) != file.modified {
-            return Err(Error::Changed);
-        }
-        let result = receive(&mut download, on_bytes);
+        let modified = download.modified().and_then(nanoseconds);
+        let is_same =
+            download.size() == file.bytes && (file.modified.is_none() || file.modified == modified);
+        let result = if is_same {
+            receive(&mut download, on_bytes)
+        } else {
+            Err(Error::Changed)
+        };
         if result.is_err() {
             block_on(download.cancel(CANCEL_WITHIN)).map_err(explain)?;
         }
@@ -266,30 +303,38 @@ impl Source for Phone {
     fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint> {
         self.with(file, |storage, handle| {
             Fingerprint::of(file.bytes, |offset, length| {
-                let wanted = u32::try_from(length).unwrap_or(u32::MAX);
-                if wanted == 0 {
-                    return Ok(Vec::new());
+                let mut sample = Vec::new();
+                while let Some(missing) = length.checked_sub(size(&sample)).filter(|left| *left > 0)
+                {
+                    let wanted = u32::try_from(missing).unwrap_or(u32::MAX);
+                    let start = offset + size(&sample);
+                    sample.extend(block_on(storage.read_range(handle, start, wanted))?);
                 }
-                block_on(storage.read_range(handle, offset, wanted))
+                Ok(sample)
             })
         })
     }
 
     fn preview(&mut self, file: &SourceFile) -> Result<Vec<u8>> {
-        let is_video = Class::of(&file.path) == Some(Class::Video);
-        if !is_video && file.bytes > LARGEST_PREVIEW {
+        if Class::of(&file.path) == Some(Class::Video) {
+            return self.with(file, |storage, handle| block_on(storage.thumbnail(handle)));
+        }
+        if file.bytes > LARGEST_PREVIEW {
             return Err(Error::Unreadable(
                 "it is too large for a preview".to_owned(),
             ));
         }
-        self.with(file, |storage, handle| {
-            if is_video {
-                block_on(storage.thumbnail(handle))
-            } else {
-                block_on(storage.download_to_vec(handle))
-            }
-        })
+        let mut content = Vec::new();
+        self.read(file, &mut |bytes| {
+            content.extend(bytes);
+            Ok(())
+        })?;
+        Ok(content)
     }
+}
+
+fn size(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
 fn receive(
@@ -339,7 +384,7 @@ fn explain(error: MtpError) -> Error {
         MtpError::Disconnected | MtpError::NoDevice => Error::Disconnected,
         MtpError::ExclusiveAccess => Error::InUse,
         MtpError::PermissionDenied => Error::Forbidden,
-        MtpError::DeviceReset | MtpError::Timeout => Error::Unresponsive,
+        MtpError::DeviceReset | MtpError::Timeout | MtpError::Io { .. } => Error::Unresponsive,
         MtpError::StaleHandle | MtpError::NotFound => Error::Changed,
         other => Error::unreadable(&other),
     }

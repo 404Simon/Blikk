@@ -146,6 +146,7 @@ pub(crate) struct Bench {
     drive: TempDir,
     pub(crate) paths: Paths,
     program: PathBuf,
+    has_phone: bool,
     service: Option<Child>,
 }
 
@@ -170,8 +171,14 @@ impl Bench {
             drive,
             paths,
             program: PathBuf::from(env!("CARGO_BIN_EXE_blikk")),
+            has_phone: false,
             service: None,
         }
+    }
+
+    pub(crate) fn with_phone(mut self) -> Self {
+        self.has_phone = true;
+        self
     }
 
     pub(crate) fn phone(&self) -> PathBuf {
@@ -203,7 +210,14 @@ impl Bench {
     }
 
     fn spawn(&self) -> Child {
-        launch(&self.program, self.home.path(), &self.paths, &self.bus())
+        let phone = self.has_phone.then(|| self.phone());
+        launch(
+            &self.program,
+            self.home.path(),
+            &self.paths,
+            &self.bus(),
+            phone.as_deref(),
+        )
     }
 
     pub(crate) fn bus(&self) -> PathBuf {
@@ -293,13 +307,13 @@ impl Drop for Bench {
     }
 }
 
-fn launch(program: &Path, root: &Path, paths: &Paths, bus: &Path) -> Child {
+fn launch(program: &Path, root: &Path, paths: &Paths, bus: &Path, phone: Option<&Path>) -> Child {
     let mut service = Command::new(program)
         .arg("daemon")
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_CACHE_HOME", root.join("cache"))
         .env("XDG_RUNTIME_DIR", root.join("runtime"))
-        .env(PHONE, root.join("phone"))
+        .envs(phone.map(|phone| (PHONE, phone)))
         .env(
             "DBUS_SYSTEM_BUS_ADDRESS",
             format!("unix:path={}", bus.display()),

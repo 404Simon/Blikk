@@ -34,10 +34,9 @@ fn plug_in(storage: &Path) -> MtpDeviceInfo {
     })
 }
 
-pub(crate) fn plug_in_again() {
-    if let Some(storage) = storage().filter(|storage| storage.exists()) {
-        plug_in(&storage);
-    }
+pub(crate) fn plug_in_again() -> Option<u64> {
+    let storage = storage().filter(|storage| storage.exists())?;
+    Some(plug_in(&storage).location_id)
 }
 
 pub(crate) fn watch(on_change: &mut dyn FnMut(Option<MtpDeviceInfo>)) -> Result<Infallible> {
