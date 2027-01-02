@@ -19,6 +19,8 @@ const DATA: u64 = 2;
 const OPENED: u64 = 14;
 const POSITION: u64 = 19;
 
+const LARGEST_READ: u64 = 4 * 1024 * 1024;
+
 const SUCCESS: u64 = 0;
 const UNKNOWN: u64 = 1;
 const INVALID: u64 = 7;
@@ -78,9 +80,10 @@ impl Conversation<'_> {
                 let file = File::open(path).map_err(|error| code(&error))?;
                 self.opened += 1;
                 self.files.insert(self.opened, file);
+                self.shared.opened_files.fetch_add(1, Ordering::Relaxed);
                 Ok((OPENED, self.opened.to_le_bytes().to_vec()))
             }
-            15 => {
+            15 if number(1)? <= LARGEST_READ => {
                 let most = self.shared.longest_read.load(Ordering::Relaxed);
                 let mut bytes = Vec::new();
                 let file = self.file(number(0)?)?;
@@ -100,8 +103,9 @@ impl Conversation<'_> {
                 Ok((POSITION, position.to_le_bytes().to_vec()))
             }
             20 => {
-                let closed = self.files.remove(&number(0)?);
-                Err(closed.map_or(INVALID, |_| SUCCESS))
+                self.files.remove(&number(0)?).ok_or(INVALID)?;
+                self.shared.opened_files.fetch_sub(1, Ordering::Relaxed);
+                Err(SUCCESS)
             }
             _ => {
                 self.shared.has_been_changed.store(true, Ordering::Relaxed);
@@ -115,7 +119,7 @@ impl Conversation<'_> {
     }
 
     fn path(&self, path: &[u8]) -> Result<PathBuf, u64> {
-        let path = path.strip_suffix(b"\0").unwrap_or(path);
+        let path = path.strip_suffix(b"\0").ok_or(INVALID)?;
         let path = path.strip_prefix(b"/").unwrap_or(path);
         let path = Path::new(OsStr::from_bytes(path));
         let is_inside = path

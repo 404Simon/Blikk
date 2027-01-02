@@ -178,7 +178,7 @@ impl Source for Iphone {
                         listing.files.push(description.file(path));
                     }
                     Kind::File => *listing.left_out.kinds.entry(kind(&path)).or_default() += 1,
-                    Kind::Other => {}
+                    Kind::Other => listing.left_out.unreadable.push(path),
                 }
             }
         }

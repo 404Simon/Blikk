@@ -4,6 +4,7 @@
 )]
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -33,15 +34,20 @@ impl Bench {
         let home = tempfile::tempdir_in("/tmp").unwrap();
         let storage = home.path().join("phone");
         fs::create_dir(&storage).unwrap();
-        for (path, content) in files {
-            let path = storage.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, content).unwrap();
-            let file = fs::File::options().append(true).open(&path).unwrap();
-            file.set_modified(SystemTime::UNIX_EPOCH + TAKEN).unwrap();
-        }
         let phone = Emulated::start(&home.path().join("usbmuxd"), &storage).unwrap();
-        Self { phone, home }
+        let bench = Self { phone, home };
+        for (path, content) in files {
+            bench.write(path, content);
+        }
+        bench
+    }
+
+    fn write(&self, path: &str, content: &[u8]) {
+        let path = self.storage(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        let file = fs::File::options().append(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + TAKEN).unwrap();
     }
 
     fn trusted(files: &[(&str, &[u8])]) -> Self {
@@ -130,6 +136,7 @@ fn a_phone_lists_its_camera_roll_and_names_the_rest() {
     );
     assert_eq!(content(&mut phone, &listing.files[1]).unwrap(), b"film");
     assert!(!bench.phone.has_been_changed());
+    assert_eq!(bench.phone.opened_files(), 0);
 }
 
 #[test]
@@ -215,6 +222,63 @@ fn a_photo_that_changed_or_disappeared_is_not_copied() {
 }
 
 #[test]
+fn a_photo_that_changed_without_a_new_date_is_not_copied() {
+    let bench = Bench::trusted(&[("DCIM/100APPLE/a.jpg", b"sea")]);
+    let mut phone = bench.open();
+    let files = list(&mut phone).files;
+    bench.write("DCIM/100APPLE/a.jpg", b"a longer sea");
+
+    let read = content(&mut phone, &files[0]);
+    assert!(matches!(read, Err(Error::Changed)), "{read:?}");
+}
+
+#[test]
+fn what_is_neither_file_nor_folder_is_named() {
+    let bench = Bench::trusted(&[("DCIM/100APPLE/a.jpg", b"sea")]);
+    let link = bench.storage("DCIM/100APPLE/link.jpg");
+    symlink(bench.storage("DCIM/100APPLE/a.jpg"), link).unwrap();
+
+    let listing = list(&mut bench.open());
+    assert_eq!(listing.files.len(), 1);
+    let link = Path::new("DCIM/100APPLE/link.jpg");
+    assert_eq!(listing.left_out.unreadable, [link]);
+}
+
+#[test]
+fn a_new_pairing_is_stored_with_everything_other_programs_need() {
+    let bench = Bench::trusted(&[]);
+    drop(bench.open());
+    let record: Dictionary = bench.muxer().record(UDID).unwrap().unwrap();
+    for key in [
+        "DeviceCertificate",
+        "EscrowBag",
+        "HostCertificate",
+        "HostID",
+        "HostPrivateKey",
+        "RootCertificate",
+        "RootPrivateKey",
+        "SystemBUID",
+        "WiFiMACAddress",
+    ] {
+        assert!(record.contains_key(key), "{key}");
+    }
+}
+
+#[test]
+fn two_phones_are_kept_apart() {
+    let bench = Bench::new(&[]);
+    let seen = watch(bench.muxer());
+    assert_eq!(sizes(&seen), 1);
+    bench.phone.plug_in_another("another");
+    let both = seen.recv_timeout(TIMEOUT).unwrap();
+    let names: Vec<_> = both.iter().map(|phone| phone.name.as_str()).collect();
+    assert_eq!(names, [NAME, "iPhone"]);
+    bench.phone.unplug();
+    let left = seen.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(left, both[1..]);
+}
+
+#[test]
 fn a_cancelled_copy_leaves_the_phone_usable() {
     let film = vec![7; 5_000_000];
     let bench = Bench::trusted(&[("DCIM/100APPLE/a.mov", &film)]);
@@ -225,6 +289,7 @@ fn a_cancelled_copy_leaves_the_phone_usable() {
         assert!(matches!(read, Err(Error::Cancelled)));
     }
     assert_eq!(content(&mut phone, &files[0]).unwrap(), film);
+    assert_eq!(bench.phone.opened_files(), 0);
 }
 
 #[test]

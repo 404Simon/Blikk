@@ -14,11 +14,11 @@ const REFUSED: u32 = 3;
 
 type Service = fn(UnixStream, &Shared) -> io::Result<()>;
 
-pub(super) fn attached(device: u32) -> Dictionary {
+pub(super) fn attached(device: u32, udid: &str) -> Dictionary {
     let properties = dictionary([
         ("ConnectionType", "USB".into()),
         ("DeviceID", device.into()),
-        ("SerialNumber", UDID.into()),
+        ("SerialNumber", udid.into()),
     ]);
     dictionary([
         ("MessageType", "Attached".into()),
@@ -45,7 +45,7 @@ impl Phone {
     }
 
     fn devices(&self) -> Vec<Value> {
-        let device = self.device.map(attached);
+        let device = self.device.map(|device| attached(device, UDID));
         device.map(Value::from).into_iter().collect()
     }
 }
@@ -72,7 +72,7 @@ pub(super) fn serve(mut client: UnixStream, shared: &Shared) -> io::Result<()> {
             "Listen" => {
                 send(&mut client, tag, &result(DONE))?;
                 if let Some(device) = phone.device {
-                    send(&mut client, 0, &attached(device))?;
+                    send(&mut client, 0, &attached(device, UDID))?;
                 }
                 phone.listeners.push(client.try_clone()?);
                 continue;

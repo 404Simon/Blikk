@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use plist::{Dictionary, Value};
+use serde::de::DeserializeOwned;
 
 use super::message::{self, broken, dictionary};
-use super::record::Record;
 
 const SOCKET: &str = "/var/run/usbmuxd";
 const VARIABLE: &str = "USBMUXD_SOCKET_ADDRESS";
@@ -72,7 +72,7 @@ impl Muxer {
         buid.ok_or_else(|| broken("usbmuxd has no BUID"))
     }
 
-    pub(super) fn record(&self, udid: &str) -> io::Result<Option<Record>> {
+    pub(super) fn record<T: DeserializeOwned>(&self, udid: &str) -> io::Result<Option<T>> {
         let (_, answer) = self.ask(&dictionary([
             ("MessageType", "ReadPairRecord".into()),
             ("PairRecordID", udid.into()),

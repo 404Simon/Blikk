@@ -18,7 +18,8 @@ use crate::iphone::message::{self, broken, dictionary};
 use super::{NAME, Shared, Trust, UDID};
 
 pub(super) const PORT: u16 = 62078;
-const CERTIFICATES: [&str; 2] = ["HostCertificate", "RootCertificate"];
+const CERTIFICATES: [&str; 3] = ["HostCertificate", "RootCertificate", "DeviceCertificate"];
+const PRIVATE_KEYS: [&str; 2] = ["HostPrivateKey", "RootPrivateKey"];
 const PUBLIC_KEY: &str = "-----BEGIN RSA PUBLIC KEY-----
 MIIBCgKCAQEAoS7l/ymA2zlE26Wdafo5ewZ2uVogCh/4SzP8QerezoCRbbKmDU6H
 lr1RDAq5dsIn0N/v0e0CbIKJkrytNRHlqOFRzVxG5nhLzgDFVIVdAsmQmBRWu1kV
@@ -122,6 +123,9 @@ fn value(key: Option<&str>) -> Result<Value, &'static str> {
 
 fn host(request: &Dictionary) -> Option<(String, Vec<CertificateDer<'static>>)> {
     let record = request.get("PairRecord")?.as_dictionary()?;
+    if PRIVATE_KEYS.iter().any(|key| record.contains_key(key)) {
+        return None;
+    }
     let host = record.get("HostID")?.as_string()?.to_owned();
     let certificates = CERTIFICATES.into_iter().map(|key| {
         let certificate = record.get(key)?.as_data()?;

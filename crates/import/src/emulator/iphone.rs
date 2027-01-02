@@ -8,7 +8,7 @@ use std::io;
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
@@ -38,6 +38,7 @@ struct Shared {
     longest_read: AtomicU64,
     is_stopped: AtomicBool,
     has_been_changed: AtomicBool,
+    opened_files: AtomicUsize,
 }
 
 struct Phone {
@@ -90,6 +91,7 @@ impl Iphone {
             longest_read: AtomicU64::new(LONGEST_READ),
             is_stopped: AtomicBool::new(false),
             has_been_changed: AtomicBool::new(false),
+            opened_files: AtomicUsize::new(0),
         });
         let served = Arc::clone(&shared);
         Ok(Self {
@@ -104,7 +106,14 @@ impl Iphone {
         phone.last_device += 1;
         let device = phone.last_device;
         phone.device = Some(device);
-        phone.tell(&muxer::attached(device));
+        phone.tell(&muxer::attached(device, UDID));
+    }
+
+    pub fn plug_in_another(&self, udid: &str) {
+        let mut phone = self.shared.phone();
+        phone.last_device += 1;
+        let device = phone.last_device;
+        phone.tell(&muxer::attached(device, udid));
     }
 
     pub fn unplug(&self) {
@@ -129,6 +138,10 @@ impl Iphone {
 
     pub fn read_at_most(&self, bytes: u64) {
         self.shared.longest_read.store(bytes, Ordering::Relaxed);
+    }
+
+    pub fn opened_files(&self) -> usize {
+        self.shared.opened_files.load(Ordering::Relaxed)
     }
 
     pub fn has_been_changed(&self) -> bool {

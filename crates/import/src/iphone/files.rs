@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -160,7 +160,5 @@ impl Files {
 }
 
 fn on_phone(path: &Path) -> Vec<u8> {
-    [OsStr::new("/"), path.as_os_str()]
-        .map(OsStrExt::as_bytes)
-        .concat()
+    [b"/", path.as_os_str().as_bytes(), b"\0"].concat()
 }
