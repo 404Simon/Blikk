@@ -107,12 +107,13 @@ pub fn draw_from_smaller(path: &Path, target: &Path) -> Result<()> {
 }
 
 fn save_thumbnail(picture: &RgbImage, target: &Path) -> Result<()> {
-    let Size { width, height } = fit(picture, THUMBNAIL_EDGE);
-    save(
-        &image::imageops::thumbnail(picture, width, height),
-        THUMBNAIL_QUALITY,
-        target,
-    )
+    let thumbnail = shrink(picture, THUMBNAIL_EDGE);
+    save(&thumbnail, THUMBNAIL_QUALITY, target)
+}
+
+fn shrink(picture: &RgbImage, edge: u32) -> RgbImage {
+    let Size { width, height } = fit(picture, edge);
+    image::imageops::thumbnail(picture, width, height)
 }
 
 pub fn is_shown_directly(path: &Path) -> io::Result<bool> {
@@ -120,7 +121,11 @@ pub fn is_shown_directly(path: &Path) -> io::Result<bool> {
 }
 
 pub fn convert(path: &Path, target: &Path) -> Result<()> {
-    save(&photo::load(path, None)?, DISPLAY_QUALITY, target)
+    let mut picture = photo::load(path, None)?;
+    if picture.width().max(picture.height()) > photo::LARGEST_SHOWN {
+        picture = shrink(&picture, photo::LARGEST_SHOWN);
+    }
+    save(&picture, DISPLAY_QUALITY, target)
 }
 
 pub fn extract_motion(path: &Path, start: u64, target: &Path) -> Result<()> {

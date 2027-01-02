@@ -18,6 +18,7 @@ enum Format {
 
 const SNIFFED: u64 = 32;
 const SHARP_ENOUGH: u32 = 320;
+pub(crate) const LARGEST_SHOWN: u32 = 8192;
 const BACKGROUND: u8 = 255;
 
 fn start_of(path: &Path) -> io::Result<Vec<u8>> {
@@ -27,14 +28,16 @@ fn start_of(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn is_shown_directly(path: &Path) -> io::Result<bool> {
-    Ok(matches!(
-        image::guess_format(&start_of(path)?),
-        Ok(ImageFormat::Jpeg
-            | ImageFormat::Png
-            | ImageFormat::WebP
-            | ImageFormat::Gif
-            | ImageFormat::Bmp)
-    ))
+    let is_decodable = match image::guess_format(&start_of(path)?) {
+        Ok(ImageFormat::Jpeg) => jpeg::is_sequential(BufReader::new(File::open(path)?)),
+        Ok(ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif | ImageFormat::Bmp) => true,
+        _ => false,
+    };
+    let reader = ImageReader::open(path)?.with_guessed_format()?;
+    Ok(is_decodable
+        && reader
+            .into_dimensions()
+            .is_ok_and(|(width, height)| width.max(height) <= LARGEST_SHOWN))
 }
 
 fn format(path: &Path) -> Result<Format> {

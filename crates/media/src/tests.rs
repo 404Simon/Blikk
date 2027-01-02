@@ -3,6 +3,7 @@
     reason = "these tests create their own pictures"
 )]
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use blikk_core::item::{LocalTime, Size};
@@ -13,7 +14,8 @@ use proptest::prelude::*;
 use tempfile::TempDir;
 
 use crate::{
-    cr3, draw_from_beginning, draw_from_smaller, draw_thumbnail, extract_motion, inspect, raw,
+    convert, cr3, draw_from_beginning, draw_from_smaller, draw_thumbnail, extract_motion, inspect,
+    is_shown_directly, raw,
 };
 
 const TURNED_LEFT: u8 = 6;
@@ -31,7 +33,7 @@ fn picture(width: u32, height: u32) -> RgbImage {
 fn jpeg(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     picture(width, height)
-        .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Jpeg)
+        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Jpeg)
         .unwrap();
     bytes
 }
@@ -416,5 +418,46 @@ proptest! {
         let folder = Folder::new();
         let path = folder.write("a.rw2", &[start, rest].concat());
         drop(raw::preview(&path, None));
+    }
+}
+
+#[test]
+fn a_progressive_photo_is_converted_before_it_is_shown() {
+    let folder = Folder::new();
+    let plain = jpeg(600, 400);
+    let frame = plain.windows(2).position(|bytes| bytes == [0xff, 0xc0]);
+    let mut progressive = plain.clone();
+    progressive[frame.unwrap() + 1] = 0xc2;
+
+    assert!(is_shown_directly(&folder.write("a.jpg", &plain)).unwrap());
+    assert!(!is_shown_directly(&folder.write("b.jpg", &progressive)).unwrap());
+}
+
+#[test]
+fn a_photo_with_an_empty_table_is_converted() {
+    let folder = Folder::new();
+    let plain = jpeg(600, 400);
+    let photo = [&plain[..2], &[0xff, 0xc4, 0, 2], &plain[2..]].concat();
+    let target = folder.write("target.jpg", &[]);
+
+    convert(&folder.write("a.jpg", &photo), &target).unwrap();
+
+    assert_eq!(image::image_dimensions(&target).unwrap(), (600, 400));
+}
+
+#[test]
+fn a_panorama_is_shown_smaller() {
+    let folder = Folder::new();
+    for (name, format) in [("a.jpg", ImageFormat::Jpeg), ("a.png", ImageFormat::Png)] {
+        let mut bytes = Cursor::new(Vec::new());
+        picture(12_000, 750).write_to(&mut bytes, format).unwrap();
+        let panorama = folder.write(name, bytes.get_ref());
+        let target = folder.write("target.jpg", &[]);
+
+        assert!(!is_shown_directly(&panorama).unwrap());
+        convert(&panorama, &target).unwrap();
+
+        assert_eq!(image::image_dimensions(&target).unwrap(), (8192, 512));
+        assert!(is_shown_directly(&target).unwrap());
     }
 }

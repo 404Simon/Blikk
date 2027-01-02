@@ -3,7 +3,7 @@ use std::io::Read;
 use blikk_core::item::Size;
 use image::metadata::Orientation;
 use image::{DynamicImage, GrayImage, RgbImage};
-use jpeg_decoder::{Decoder, PixelFormat};
+use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
 
 use crate::photo::turned;
 use crate::{Error, Result};
@@ -25,6 +25,12 @@ pub(crate) fn header(reader: impl Read) -> Result<Header> {
         size: turned(size, orientation(&decoder)),
         xmp: decoder.xmp_data().map(<[u8]>::to_vec),
     })
+}
+
+pub(crate) fn is_sequential(reader: impl Read) -> bool {
+    let mut decoder = Decoder::new(reader);
+    let header = decoder.read_info().ok().and_then(|()| decoder.info());
+    header.is_some_and(|header| header.coding_process == CodingProcess::DctSequential)
 }
 
 pub(crate) fn load(reader: impl Read, edge: Option<u32>) -> Result<Option<RgbImage>> {
