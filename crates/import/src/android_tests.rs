@@ -3,7 +3,7 @@
     reason = "these tests act as the owner of a phone"
 )]
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -55,7 +55,7 @@ impl Emulated {
             description: "Internal storage".to_owned(),
             capacity: 1 << 40,
             backing_dir: storage.path().to_owned(),
-            read_only: true,
+            read_only: false,
         };
         Self::with(serial, storage, vec![internal], configure)
     }
@@ -177,6 +177,49 @@ fn a_stopped_copy_leaves_the_phone_usable() {
     let stopped = phone.read(&files[0], &mut |_| Err(Error::Cancelled));
     assert!(matches!(stopped, Err(Error::Cancelled)));
     assert_eq!(read(&mut phone, &files[1]).unwrap(), b"sea");
+}
+
+fn files_in(folder: &Path) -> BTreeMap<PathBuf, (SystemTime, Vec<u8>)> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let content = if path.is_dir() {
+            files.extend(files_in(&path));
+            Vec::new()
+        } else {
+            fs::read(&path).unwrap()
+        };
+        files.insert(path, (modified, content));
+    }
+    files
+}
+
+#[test]
+fn everything_an_import_does_leaves_the_phone_as_it_was() {
+    let emulated = Emulated::new(
+        "unchanged",
+        &[
+            ("DCIM/a.jpg", b"sea"),
+            ("DCIM/b.mp4", b"waves"),
+            ("DCIM/notes.txt", b"milk"),
+        ],
+    );
+    let before = files_in(emulated.storage.path());
+    let mut phone = emulated.open();
+    assert!(!phone.is_locked().unwrap());
+    let files = list(&mut phone);
+    assert_eq!(files.len(), 2);
+    for file in &files {
+        drop(phone.preview(file));
+        phone.fingerprint(file).unwrap();
+        phone
+            .read(file, &mut |_| Err(Error::Cancelled))
+            .unwrap_err();
+        read(&mut phone, file).unwrap();
+    }
+    drop(phone);
+    assert_eq!(files_in(emulated.storage.path()), before);
 }
 
 #[test]

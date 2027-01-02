@@ -14,4 +14,22 @@ disallowed-methods = [
   { path = "std::fs::File::create_new", reason = "libraries are append only, use blikk-import" },
   { path = "std::fs::File::options", reason = "libraries are append only, use blikk-import" },
   { path = "std::fs::OpenOptions::new", reason = "libraries are append only, use blikk-import" },
+  { path = "mtp_rs::mtp::Storage::upload", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::Storage::upload_with_progress", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::Storage::upload_with_pacing", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::Storage::start_upload", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::Storage::create_folder", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::Storage::delete", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::Storage::delete_with_cancel", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::Storage::move_object", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::Storage::copy_object", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::Storage::rename", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::MtpDevice::reset_by_serial", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::MtpDevice::reset_by_location", reason = "phones are only read" },
+  { path = "mtp_rs::mtp::MtpDevice::reset_first", reason = "phones are only read" },
+]
+disallowed-types = [
+  { path = "mtp_rs::mtp::MtpDeviceBuilder", reason = "it can reset a phone" },
+  { path = "mtp_rs::ptp::PtpDevice", reason = "phones are only read" },
+  { path = "mtp_rs::ptp::PtpSession", reason = "phones are only read" },
 ]
