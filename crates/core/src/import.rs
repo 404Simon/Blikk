@@ -102,6 +102,12 @@ pub struct LeftOut {
     pub unreadable: Vec<PathBuf>,
 }
 
+impl LeftOut {
+    pub const fn may_miss_photos(&self) -> bool {
+        self.only_in_icloud > 0 || !self.unreadable.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AlbumChoice {
     Existing(AlbumId),

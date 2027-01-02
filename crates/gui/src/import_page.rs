@@ -139,19 +139,22 @@ enum Notice<'a> {
     LeftOut(&'a LeftOut),
 }
 
-fn notice(s: &State) -> Option<Notice<'_>> {
-    let import = s.importing.import.as_ref()?;
-    if import.copying.is_some() {
+fn notices(s: &State) -> Vec<Notice<'_>> {
+    let Some(import) = &s.importing.import else {
+        return Vec::new();
+    };
+    let copying = if import.copying.is_some() {
         Some(Notice::Copying(import))
     } else if import.left_over > 0 {
         Some(Notice::LeftOver(import.left_over))
     } else if import.copied + import.failed > 0 {
         Some(Notice::Done(import))
-    } else if import.left_out != LeftOut::default() {
-        Some(Notice::LeftOut(&import.left_out))
     } else {
         None
-    }
+    };
+    let has_left_out = import.left_out != LeftOut::default();
+    let left_out = has_left_out.then_some(Notice::LeftOut(&import.left_out));
+    copying.into_iter().chain(left_out).collect()
 }
 
 fn is_ready(s: &State) -> bool {
@@ -164,8 +167,8 @@ fn is_ready(s: &State) -> bool {
 
 pub(crate) fn heading_height(s: &State) -> f32 {
     let tools = if is_ready(s) { TOOLS } else { 0.0 };
-    let notice = notice(s).map_or(0.0, |_| NOTICE + NOTICE_GAP);
-    TITLE + tools + notice
+    let notices = notices(s).iter().map(|_| NOTICE + NOTICE_GAP).sum::<f32>();
+    TITLE + tools + notices
 }
 
 pub(crate) fn view(scene: &Scene) -> El {
@@ -213,7 +216,16 @@ fn message(p: &Palette, icon: Icon, title: &str, note: &str) -> El {
 fn nothing_left(s: &State, p: &Palette, source: &Source) -> El {
     let name = &source.name;
     let is_waiting = s.importing.count(|state| *state == ShotState::Waiting) > 0;
-    if s.importing.shots.is_empty() {
+    let import = s.importing.import.as_ref();
+    let may_miss_photos = import.is_some_and(|import| import.left_out.may_miss_photos());
+    if s.importing.shots.is_empty() && may_miss_photos {
+        message(
+            p,
+            Icon::Warning,
+            "Nothing to import",
+            &format!("Blikk could not read any photos or videos on {name}."),
+        )
+    } else if s.importing.shots.is_empty() {
         message(
             p,
             Icon::Import,
@@ -226,6 +238,13 @@ fn nothing_left(s: &State, p: &Palette, source: &Source) -> El {
             Icon::Import,
             "Nothing left to choose",
             &format!("Keep {name} connected until everything is copied."),
+        )
+    } else if may_miss_photos {
+        message(
+            p,
+            Icon::Warning,
+            "Not everything is imported",
+            &format!("Some photos or videos on {name} could not be read."),
         )
     } else {
         message(
@@ -321,7 +340,7 @@ fn heading(s: &State, p: &Palette, source: &Source) -> El {
         .w(photos_width(s))
         .h(heading_height(s))
         .child(title)
-        .children(notice(s).map(|notice| notice_view(s, p, &notice)))
+        .children(notices(s).iter().map(|notice| notice_view(s, p, notice)))
         .children(is_ready(s).then(|| tools(s, p, source, missing)))
 }
 
@@ -403,6 +422,11 @@ fn left_out_words(left_out: &LeftOut) -> String {
 }
 
 fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
+    let key = if matches!(notice, Notice::LeftOut(_)) {
+        "left-out-notice"
+    } else {
+        "import-notice"
+    };
     let (words, bar, actions) = match notice {
         Notice::Copying(import) => {
             let copying = import.copying.unwrap_or_default();
@@ -438,7 +462,7 @@ fn notice_view(s: &State, p: &Palette, notice: &Notice) -> El {
         Notice::LeftOut(left_out) => (left_out_words(left_out), None, Vec::new()),
     };
     row()
-        .key("import-notice")
+        .key(key)
         .role("status")
         .w_full()
         .h(NOTICE)

@@ -205,10 +205,11 @@ fn every_step_of_an_import_is_accessible_and_fits_the_window() {
                 },
             ),
             (
-                "done",
+                "done with files left out",
                 Import {
                     copied: 1200,
                     failed: 3,
+                    left_out: left_out(),
                     ..import(Stage::Ready)
                 },
             ),
@@ -615,12 +616,38 @@ fn an_empty_card_is_not_called_imported() {
 }
 
 #[test]
-fn files_that_are_left_out_are_named() {
+fn photos_that_are_missing_are_never_called_imported() {
+    let in_icloud = LeftOut {
+        only_in_icloud: 3,
+        ..LeftOut::default()
+    };
+    let unreadable = LeftOut {
+        unreadable: vec!["DCIM/100APPLE".into()],
+        ..LeftOut::default()
+    };
+    for left_out in [in_icloud, unreadable] {
+        let mut bench = open_at(SIZE, true);
+        bench.tell(Event::Shots(Vec::new()));
+        bench.tell(Event::Import(Some(Import {
+            left_out,
+            ..import(Stage::Ready)
+        })));
+        assert!(bench.shows("Blikk could not read any photos or videos on CANON."));
+        bench.tell(Event::Shots(vec![shot(0, ShotState::Known)]));
+        assert!(bench.shows("Not everything is imported"));
+        assert!(!bench.shows("Every photo and video on CANON is already imported."));
+    }
+}
+
+#[test]
+fn files_that_are_left_out_are_named_even_after_copying() {
     let mut bench = listed();
     bench.tell(Event::Import(Some(Import {
+        copied: 5,
         left_out: left_out(),
         ..import(Stage::Ready)
     })));
+    assert!(bench.shows("5 items copied to “Library 1”"));
     assert!(bench.shows("Could not read lost+found and 1 more. 1,204 only in iCloud, open them on the phone to download them. Files not shown: 1,200 CRW, 3 XML, 2 CTG, 1 unnamed, 1 more"));
 }
 
