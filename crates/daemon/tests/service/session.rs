@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use blikk_core::import::{
@@ -101,11 +102,12 @@ impl<'a> Session<'a> {
 
     fn open(&mut self) {
         for _ in 0..MOST_TRIES {
+            let before = self.view.arrivals;
             if self.reach() {
                 break;
             }
             self.view
-                .wait_until("seeing the phone again", |view| !view.sources.is_empty());
+                .wait_until("seeing the phone again", |view| view.arrivals > before);
         }
         let start = Instant::now();
         self.view.wait_until("listing the phone", |view| {
@@ -134,6 +136,7 @@ impl<'a> Session<'a> {
         let task = match stage(&self.view) {
             Some(Stage::Locked) => Task::Unlock,
             Some(Stage::Silent) => Task::Reconnect,
+            Some(Stage::Failed(_)) => return false,
             _ => return true,
         };
         self.owner.please(task);
@@ -264,8 +267,8 @@ impl<'a> Session<'a> {
         let items = self.view.items();
         let failed: Vec<_> = items
             .iter()
-            .filter(|item| item.thumbnail == Thumbnail::Failed)
-            .map(|item| format!("{:?}", item.kind))
+            .filter(|item| !matches!(item.thumbnail, Thumbnail::Ready { .. }))
+            .map(|item| format!("{:?} {:?}", item.kind, item.thumbnail))
             .collect();
         let words = format!(
             "The library shows {} of {} copies, failures: {:?}",
@@ -453,10 +456,11 @@ fn a_session_with_an_emulated_android_phone_works() {
             Task::Reconnect => {
                 fs::remove_file(&silent).unwrap();
                 fs::remove_file(bench.phone()).unwrap();
-                bench.view().wait_until("losing the phone", |view| {
-                    !view.libraries.is_empty() && view.sources.is_empty()
+                let (phone, storage) = (bench.phone(), storage.clone());
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(1));
+                    symlink(storage, phone).unwrap();
                 });
-                symlink(&storage, bench.phone()).unwrap();
             }
             Task::Unplug => {
                 fs::remove_file(bench.phone()).unwrap();

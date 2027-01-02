@@ -44,6 +44,7 @@ pub(crate) struct View {
     pub(crate) albums: Vec<Album>,
     pub(crate) new_drives: Vec<Drive>,
     pub(crate) sources: Vec<Source>,
+    pub(crate) arrivals: usize,
     pub(crate) import: Option<Import>,
     pub(crate) shots: Vec<Shot>,
 }
@@ -60,6 +61,7 @@ impl View {
             albums: Vec::new(),
             new_drives: Vec::new(),
             sources: Vec::new(),
+            arrivals: 0,
             import: None,
             shots: Vec::new(),
         }
@@ -107,7 +109,11 @@ impl View {
                 Event::Albums(albums) => self.albums = albums,
                 Event::NewDrives(drives) => self.new_drives = drives,
                 Event::Items(change) => self.timeline.apply(change),
-                Event::Sources(sources) => self.sources = sources,
+                Event::Sources(sources) => {
+                    let is_new = |source: &&Source| !self.sources.contains(source);
+                    self.arrivals += sources.iter().filter(is_new).count();
+                    self.sources = sources;
+                }
                 Event::Import(import) => {
                     let copying = import.as_ref().and_then(|import| import.copying);
                     let copying = copying.unwrap_or_default();

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, thread};
 
+use futures_timer::Delay;
 use mtp_rs::mtp::MtpDeviceInfo;
 use mtp_rs::virtual_device::{
     VirtualDeviceConfig, VirtualStorageConfig, register_virtual_device, unregister_virtual_device,
@@ -13,6 +14,8 @@ use crate::source::Result;
 pub const PHONE: &str = "BLIKK_EMULATED_PHONE";
 pub const SILENT: &str = "silent";
 const POLL: Duration = Duration::from_millis(20);
+const MISSED_AFTER: Duration = Duration::from_millis(700);
+const NOTICED_WITHIN: Duration = Duration::from_millis(1);
 const CAPACITY: u64 = 1 << 40;
 
 fn storage() -> Option<PathBuf> {
@@ -39,6 +42,12 @@ pub(crate) fn is_silent() -> bool {
     storage().is_some_and(|storage| storage.with_extension(SILENT).exists())
 }
 
+pub(crate) async fn until_unplugged() {
+    while storage().is_some_and(|storage| storage.exists()) {
+        Delay::new(NOTICED_WITHIN).await;
+    }
+}
+
 pub(crate) fn plug_in_again() -> Option<u64> {
     let storage = storage()?.canonicalize().ok()?;
     Some(plug_in(&storage).location_id)
@@ -60,6 +69,7 @@ pub(crate) fn watch(on_change: &mut dyn FnMut(Option<MtpDeviceInfo>)) -> Result<
             }
             (Some(gone), Err(_unplugged)) => {
                 unregister_virtual_device(gone.location_id);
+                thread::sleep(MISSED_AFTER);
                 on_change(None);
             }
             (before, _) => phone = before,

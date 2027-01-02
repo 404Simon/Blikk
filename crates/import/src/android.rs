@@ -2,8 +2,6 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::ffi::OsStr;
-#[cfg(feature = "emulator")]
-use std::future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
@@ -104,7 +102,10 @@ type Reaching = Pin<Box<dyn Future<Output = std::result::Result<Reached, MtpErro
 fn connect(location: u64) -> Reaching {
     #[cfg(feature = "emulator")]
     if emulator::android::is_silent() {
-        return Box::pin(future::pending());
+        return Box::pin(async {
+            emulator::android::until_unplugged().await;
+            Err(MtpError::Disconnected)
+        });
     }
     Box::pin(async move { ask_for_storages(MtpDevice::open_by_location(location).await?).await })
 }
