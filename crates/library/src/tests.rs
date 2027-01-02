@@ -279,8 +279,11 @@ fn a_finished_import_is_the_same_before_and_after_a_scan() {
             .finish_import(&import, &queued, slice::from_ref(&copy), &found)
             .unwrap();
         bench.timeline.apply(change);
-        let prints = bench.store.fingerprints(bench.library).unwrap();
-        assert!(prints.values().any(|files| !files.is_empty()));
+        let candidates = bench.store.candidates(bench.library).unwrap();
+        let mut candidates = candidates.values().flatten();
+        assert!(candidates.any(|candidate| {
+            candidate.file.path == copy.file && candidate.fingerprint.is_some()
+        }));
         bench.update();
 
         let item = bench.only();

@@ -36,7 +36,13 @@ pub struct Copied {
     pub fingerprint: Fingerprint,
 }
 
-pub type Fingerprints = HashMap<u64, HashMap<Fingerprint, Known>>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub file: Known,
+    pub fingerprint: Option<Fingerprint>,
+}
+
+pub type Candidates = HashMap<u64, Vec<Candidate>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
@@ -117,20 +123,22 @@ impl Store {
         Ok(originals.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn fingerprints(&self, library: LibraryId) -> Result<Fingerprints> {
+    pub fn candidates(&self, library: LibraryId) -> Result<Candidates> {
         let mut query = self.connection.prepare_cached(
-            "SELECT id, path, bytes, modified, inode, fingerprint FROM files
-             WHERE library = ?1 AND fingerprint IS NOT NULL",
+            "SELECT id, path, bytes, modified, inode, fingerprint FROM files WHERE library = ?1",
         )?;
-        let mut fingerprints = Fingerprints::new();
-        for file in query.query_map([library.0], |row| {
-            Ok((known(row, 0)?, Fingerprint(row.get(5)?)))
+        let mut candidates = Candidates::new();
+        for candidate in query.query_map([library.0], |row| {
+            Ok(Candidate {
+                file: known(row, 0)?,
+                fingerprint: row.get::<_, Option<_>>(5)?.map(Fingerprint),
+            })
         })? {
-            let (file, fingerprint) = file?;
-            let of_size = fingerprints.entry(file.stamp.bytes).or_default();
-            of_size.insert(fingerprint, file);
+            let candidate = candidate?;
+            let of_size = candidates.entry(candidate.file.stamp.bytes).or_default();
+            of_size.push(candidate);
         }
-        Ok(fingerprints)
+        Ok(candidates)
     }
 
     pub fn twins(

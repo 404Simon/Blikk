@@ -20,7 +20,7 @@ use blikk_import::process::{self, Address, Failure, Opening, Remote};
 use blikk_import::shelf::Placing;
 use blikk_import::source::SourceFile;
 use blikk_library::class::Class;
-use blikk_library::imports::{self, Copied, Imported, Queued};
+use blikk_library::imports::{self, Candidate, Copied, Queued};
 use blikk_library::reconcile::Known;
 use blikk_library::scan::scan;
 use blikk_library::scope::Scopes;
@@ -39,6 +39,7 @@ use crate::worker::{Outcome, Task};
 
 const GRACE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(5);
+const COMPARED_AT_ONCE: usize = 64;
 const MEGABYTE: u64 = 1_000_000;
 
 type Importer = Remote<BufReader<ChildStdout>, BufWriter<ChildStdin>>;
@@ -262,34 +263,55 @@ impl Session {
         shots: &Shots,
         importer: &mut Importer,
     ) -> Result<(), End> {
-        let (known, before) = hub.copies(&self.import)?;
-        let fingerprints = hub.state().store.fingerprints(self.import.library)?;
+        let before = hub.state().store.imported(&self.import)?;
+        let mut candidates = hub.state().store.candidates(self.import.library)?;
         let is_there = |file: &Known| self.has(file);
-        let suspects = shots.suspects(&Seen::new(&known, &before, &is_there), &fingerprints);
+        let suspects = shots.suspects(&Seen::new(&before, &is_there), &candidates);
         let total = u64::try_from(suspects.len()).unwrap_or(u64::MAX);
-        if total == 0 {
-            return Ok(());
-        }
-        let found = importer.compare(suspects.clone(), &mut |done| {
-            hub.change_import(self, |import| {
-                import.stage = Stage::Comparing { done, total };
-            });
-            unless(!self.is_watched.load(Ordering::Relaxed))
-        })?;
-        let recognised: Vec<_> = suspects
-            .iter()
-            .zip(found)
-            .filter_map(|(file, found)| {
-                let fingerprint = found?;
-                let known = fingerprints.get(&file.bytes)?.get(&fingerprint)?;
-                is_there(known).then(|| Copied {
-                    original: original(file),
-                    file: known.path.clone(),
-                    fingerprint,
+        for (batch, before) in suspects
+            .chunks(COMPARED_AT_ONCE)
+            .zip((0..).step_by(COMPARED_AT_ONCE))
+        {
+            let found = importer.compare(batch.to_vec(), &mut |done| {
+                hub.change_import(self, |import| {
+                    import.stage = Stage::Comparing {
+                        done: before + done,
+                        total,
+                    };
+                });
+                unless(!self.is_watched.load(Ordering::Relaxed))
+            })?;
+            let recognised: Vec<_> = batch
+                .iter()
+                .zip(found)
+                .filter_map(|(file, found)| {
+                    let fingerprint = found?;
+                    let alike = candidates.get_mut(&file.bytes)?;
+                    let twin = alike.iter_mut().find_map(|candidate| {
+                        let is_twin = self.fingerprint(candidate) == Some(fingerprint);
+                        is_twin.then(|| candidate.file.path.clone())
+                    })?;
+                    Some(Copied {
+                        original: original(file),
+                        file: twin,
+                        fingerprint,
+                    })
                 })
-            })
-            .collect();
-        Ok(hub.state().store.remember(&self.import, &recognised)?)
+                .collect();
+            hub.state().store.remember(&self.import, &recognised)?;
+        }
+        Ok(())
+    }
+
+    fn fingerprint(&self, candidate: &mut Candidate) -> Option<Fingerprint> {
+        if !self.has(&candidate.file) {
+            return None;
+        }
+        if candidate.fingerprint.is_none() {
+            let file = File::open(self.root.join(&candidate.file.path)).ok()?;
+            candidate.fingerprint = Fingerprint::of_file(&file).ok();
+        }
+        candidate.fingerprint
     }
 
     fn copy(
@@ -538,16 +560,10 @@ impl Hub {
         }
     }
 
-    fn copies(&self, import: &imports::Import) -> Result<(Vec<Known>, Vec<Imported>), Error> {
-        let store = &self.state().store;
-        let known = store.known(import.library, &Scopes::everything())?;
-        Ok((known, store.imported(import)?))
-    }
-
     fn show_shots(&self, session: &Arc<Session>, shots: &Shots) -> Result<(), Error> {
-        let (known, before) = self.copies(&session.import)?;
+        let before = self.state().store.imported(&session.import)?;
         let is_there = |file: &Known| session.has(file);
-        let compared = shots.compare(&Seen::new(&known, &before, &is_there));
+        let compared = shots.compare(&Seen::new(&before, &is_there));
         let mut state = self.state();
         let mut left_over = 0;
         for queued in state.store.queue(&session.import)? {

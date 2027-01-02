@@ -285,6 +285,28 @@ fn a_photo_is_recognised_whatever_its_folder_name_or_date_became() {
 }
 
 #[test]
+fn a_damaged_copy_in_the_library_does_not_hide_the_photo() {
+    let mut desk = Desk::with_card(1);
+    let original = desk.card().join("DCIM/IMG_0.jpg");
+    let taken = fs::metadata(&original).unwrap().modified().unwrap();
+    let mut content = fs::read(&original).unwrap();
+    *content.last_mut().unwrap() ^= 1;
+    let copy = desk.bench.pictures().join("IMG_0.jpg");
+    fs::write(&copy, &content).unwrap();
+    let file = OpenOptions::new().append(true).open(&copy).unwrap();
+    file.set_modified(taken).unwrap();
+    desk.view.wait_for_thumbnails(1);
+
+    desk.open();
+    assert_eq!(states(&desk.view), names(&["New"]));
+    desk.copy(None, None).unwrap();
+    desk.wait_for_copies(1);
+    desk.reopen();
+    assert_eq!(states(&desk.view), names(&["Known"]));
+    assert_eq!(fs::read(&copy).unwrap(), content);
+}
+
+#[test]
 fn odd_names_and_dates_are_imported_like_all_others() {
     let mut desk = Desk::with_card(1);
     let odd = OsStr::from_bytes(b"bad\xff.jpg");
