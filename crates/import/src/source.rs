@@ -30,6 +30,8 @@ pub enum Error {
     Damaged,
     #[error("another program wrote a file with the same name")]
     Raced,
+    #[error("the library is on this drive too, choose another library")]
+    Overlapping,
     #[error("another import into this library is running")]
     Busy,
     #[error("there is not enough space in the library")]
@@ -64,6 +66,7 @@ impl Error {
             | Self::Forbidden
             | Self::Untrusted
             | Self::Unresponsive
+            | Self::Overlapping
             | Self::Busy
             | Self::Full => true,
             Self::Unwritable(error) => !matches!(

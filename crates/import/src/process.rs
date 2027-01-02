@@ -106,7 +106,12 @@ pub fn run(mut input: impl Read + Send + 'static, mut output: impl Write) -> io:
 
 fn open(opening: &Opening) -> Result<Importer> {
     let source: Box<dyn Source> = match &opening.address {
-        Address::Drive(root) => Box::new(Drive::new(root.clone())),
+        Address::Drive(root) => {
+            if overlap(root, &opening.library)? {
+                return Err(Error::Overlapping);
+            }
+            Box::new(Drive::new(root.clone()))
+        }
         Address::Android { location } => Box::new(Android::open(*location)?),
         Address::Iphone { udid, device } => Box::new(Iphone::open(udid.clone(), *device)?),
     };
@@ -121,6 +126,12 @@ fn open(opening: &Opening) -> Result<Importer> {
         source,
         shelf: Shelf::open(&opening.library)?,
     })
+}
+
+fn overlap(source: &Path, library: &Path) -> Result<bool> {
+    let source = source.canonicalize().map_err(|_gone| Error::Disconnected)?;
+    let library = library.canonicalize().map_err(Error::Unwritable)?;
+    Ok(source.starts_with(&library) || library.starts_with(&source))
 }
 
 fn listen(mut input: impl Read + Send + 'static) -> (Receiver<Order>, Arc<AtomicBool>) {

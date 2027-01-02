@@ -443,6 +443,26 @@ impl Desk {
 }
 
 #[test]
+fn a_drive_is_never_imported_into_a_library_on_it() {
+    let drive = Library::with(&[("DCIM/a.jpg", "sea"), ("Pictures/b.jpg", "sky")]);
+    let root = drive.0.path();
+    for (source, library) in [("", ""), ("", "Pictures"), ("DCIM", "")] {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let input = theirs.try_clone().unwrap();
+        let importer = thread::spawn(move || run(input, theirs));
+        let opening = Opening {
+            address: Address::Drive(root.join(source)),
+            library: root.join(library),
+        };
+        let refused = Remote::open(ours.try_clone().unwrap(), ours, &opening);
+        let reason = Error::Overlapping.to_string();
+        assert_eq!(refused.err(), Some(Failure::Broken(reason)));
+        importer.join().unwrap().unwrap();
+        assert!(!root.join(library).join(UNFINISHED).exists());
+    }
+}
+
+#[test]
 fn a_card_is_imported_by_a_confined_process() {
     let card = Library::with(&[
         ("DCIM/100/a.jpg", "sea"),
