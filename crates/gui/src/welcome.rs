@@ -11,8 +11,8 @@ use crate::widgets::{Look, button};
 const WIDTH: f32 = 420.0;
 const PICTURES: &str = "XDG_PICTURES_DIR=";
 
-pub(crate) fn view(p: &Palette, width: f32, height: f32) -> El {
-    let suggested = pictures_folder();
+pub(crate) fn view(s: &State, p: &Palette, width: f32, height: f32) -> El {
+    let suggested = s.pictures_folder.clone();
     let has_suggestion = suggested.is_some();
     let suggestion = suggested.map(|folder| {
         let label = format!("Use {}", short(&folder));
@@ -73,7 +73,7 @@ fn short(folder: &Path) -> String {
         )
 }
 
-fn pictures_folder() -> Option<PathBuf> {
+pub(crate) fn pictures_folder() -> Option<PathBuf> {
     let home = home()?;
     let config = env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
     let folders = fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();

@@ -7,7 +7,7 @@ use blikk_core::item::{Item, ItemId, Kind, Size};
 use blikk_core::protocol::{Opened, Request, Response};
 use rune::{
     Color, Cursor, Drag, El, Live, MagnifyEvent, Phase, Player, PlayerState, PointerEvent,
-    SurfaceFit, Transition, Tx, Waker, WheelEvent, col, el, row, text,
+    ScrollSpec, SurfaceFit, Transition, Tx, Waker, WheelEvent, col, el, row, text,
 };
 
 use crate::camera::{Camera, Frame, fit};
@@ -33,8 +33,8 @@ const SEEK_STEP: f64 = 5.0;
 const KNOB: f32 = 12.0;
 const SLIDER: f32 = 24.0;
 
-struct Clip {
-    player: Player,
+pub(crate) struct Clip {
+    pub(crate) player: Player,
     seen: (PlayerState, f64),
     is_motion: bool,
 }
@@ -68,7 +68,7 @@ pub(crate) struct Viewer {
     dragged: [f32; 2],
     scale: Live<f32>,
     offset: Live<[f32; 2]>,
-    clip: Option<Clip>,
+    pub(crate) clip: Option<Clip>,
     seeking: Option<f64>,
     pub(crate) sound: Sound,
     is_held: bool,
@@ -249,14 +249,22 @@ impl State {
         self.shown.get(index.checked_add_signed(step)?)
     }
 
-    fn load_viewed(&self, tx: &Tx) {
+    pub(crate) fn view_again(&mut self, tx: &Tx) {
+        if let Some(viewer) = &mut self.viewer {
+            viewer.opened.retain(|_, opened| opened.is_ok());
+        }
+        self.load_viewed(tx);
+    }
+
+    fn load_viewed(&mut self, tx: &Tx) {
+        let near = [0, 1, -1].map(|step| self.beside_viewed(step).map(|item| item.id));
+        if let Some(viewer) = &mut self.viewer {
+            viewer.opened.retain(|item, _| near.contains(&Some(*item)));
+        }
         let pixels = [self.window.0, self.window.1].map(|side| side * tx.scale());
-        for step in [0, 1, -1] {
-            let Some((viewer, item)) = self.viewer.as_ref().zip(self.beside_viewed(step)) else {
-                continue;
-            };
-            let id = item.id;
-            if let Some(known) = viewer.opened.get(&id) {
+        for id in near.into_iter().flatten() {
+            let viewer = self.viewer.as_ref();
+            if let Some(known) = viewer.and_then(|viewer| viewer.opened.get(&id)) {
                 let known = known.clone();
                 let handle = move |s: &mut Self, _: &mut Tx| s.opened(id, known, pixels);
                 self.link.later(handle);
@@ -390,6 +398,20 @@ pub(crate) fn view(s: &State, viewer: &Viewer, width: f32, height: f32) -> El {
     root.child(stage).children(controls).children(info)
 }
 
+fn failure(s: &State, viewer: &Viewer, opened: Option<&Result<Opened, String>>) -> Option<String> {
+    let opened = match opened? {
+        Ok(opened) => opened,
+        Err(error) => return Some(error.clone()),
+    };
+    if let Some(clip) = &viewer.clip
+        && let PlayerState::Failed(error) = clip.player.state()
+    {
+        return Some(error);
+    }
+    let is_unreadable = s.pictures.as_ref()?.is_unreadable(&opened.display);
+    is_unreadable.then(|| "this photo cannot be read".to_owned())
+}
+
 fn stage(
     s: &State,
     viewer: &Viewer,
@@ -415,7 +437,7 @@ fn stage(
                 let whole = viewer
                     .needs_detail
                     .then(|| pictures.whole(&opened.display))
-                    .filter(rune::Image::is_ready);
+                    .flatten();
                 let fitted = pictures.fitted(&opened.display, pixels);
                 whole.or(fitted)
             }
@@ -432,17 +454,6 @@ fn stage(
     {
         layers.push(layer().video(&clip.player, SurfaceFit::Fit));
     }
-    let failure = opened
-        .and_then(|opened| opened.as_ref().err().cloned())
-        .or_else(|| {
-            let state = viewer.clip.as_ref()?.player.state();
-            if let PlayerState::Failed(error) = state {
-                Some(error)
-            } else {
-                None
-            }
-        })
-        .map(|error| problem(&sentence(&error)));
     let is_zoomed = viewer.camera.is_zoomed();
     el().key("stage")
         .role("image")
@@ -497,7 +508,7 @@ fn stage(
                 .live_offset(&viewer.offset)
                 .children(layers),
         )
-        .children(failure)
+        .children(failure(s, viewer, opened).map(|error| problem(&sentence(&error))))
 }
 
 fn problem(message: &str) -> El {
@@ -799,6 +810,7 @@ fn info(item: &Item, opened: Option<&Opened>, height: f32) -> El {
         .padding(18.0)
         .gap(14.0)
         .fill(p.side)
+        .scroll(ScrollSpec::default())
         .child(
             text("Information")
                 .role("heading")

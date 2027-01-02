@@ -82,22 +82,33 @@ impl Pictures {
             let image = photos.get_or_load(key, || {
                 self.expect(self.cache.file_resized(path, pixels, 1.0, SurfaceFit::Fit))
             });
-            if image.is_ready() {
+            if is_shown(&image) {
                 return Some(image);
             }
         }
         photos
             .images
             .iter()
-            .filter(|((known, _), (image, _))| known == path && image.is_ready())
+            .filter(|((known, _), (image, _))| known == path && is_shown(image))
             .max_by_key(|(_, (_, used))| *used)
             .map(|(_, (image, _))| image.clone())
     }
 
-    pub(crate) fn whole(&self, path: &Path) -> Image {
-        self.whole.borrow_mut().get_or_load(path.to_owned(), || {
+    pub(crate) fn is_unreadable(&self, path: &Path) -> bool {
+        let photos = self.photos.borrow();
+        let images = photos.images.iter();
+        let mut images = images
+            .filter(|((known, _), _)| known == path)
+            .map(|(_, (image, _))| image)
+            .peekable();
+        images.peek().is_some() && images.all(|image| image.error().is_some())
+    }
+
+    pub(crate) fn whole(&self, path: &Path) -> Option<Image> {
+        let image = self.whole.borrow_mut().get_or_load(path.to_owned(), || {
             self.expect(self.cache.file(path, LARGE, 1.0))
-        })
+        });
+        is_shown(&image).then_some(image)
     }
 
     fn expect(&self, image: Image) -> Image {
@@ -128,7 +139,11 @@ fn edge(height: f32) -> f32 {
 }
 
 fn is_loading(image: &Image) -> bool {
-    !image.is_ready() && image.error().is_none()
+    !image.is_ready()
+}
+
+fn is_shown(image: &Image) -> bool {
+    image.is_ready() && image.error().is_none()
 }
 
 struct Recent<Key> {

@@ -1,4 +1,7 @@
-use blikk_core::item::{AlbumId, Kind, Presence};
+use std::path::Path;
+use std::sync::Arc;
+
+use blikk_core::item::{AlbumId, ItemId, Kind, Presence};
 use blikk_core::protocol::{Event, Opened, Request, Response};
 use rune::{Key, WheelEvent};
 
@@ -26,19 +29,28 @@ fn viewing(photo: &str) -> Bench {
 }
 
 fn playing() -> Bench {
-    let mut items = photos(3, 3);
+    let mut items = photos(1, 1);
     items[0].kind = Kind::Video { milliseconds: 3000 };
     let mut bench = Bench::new(SIZE, true, snapshot(items));
     let file = bench.video();
     bench.click("photo-1");
     bench.request();
-    bench.answer(Ok(Response::Opened(Opened {
-        display: file.clone(),
-        file,
+    bench.answer(Ok(Response::Opened(opened(&file))));
+    bench
+}
+
+fn opened(file: &Path) -> Opened {
+    Opened {
+        display: file.to_owned(),
+        file: file.to_owned(),
         motion: None,
         bytes: 1000,
-    })));
-    bench
+    }
+}
+
+fn is_muted(bench: &Bench) -> bool {
+    let viewer = bench.rt.state.viewer.as_ref().unwrap();
+    viewer.clip.as_ref().unwrap().player.muted()
 }
 
 #[test]
@@ -74,12 +86,40 @@ fn the_controls_stay_while_a_slider_is_held() {
 
 #[test]
 fn sound_stays_off_for_the_next_video() {
-    let mut bench = viewing("photo-4");
+    let mut bench = playing();
+    assert!(!is_muted(&bench));
     bench.press(Key::Text("m".to_owned()));
     bench.press(Key::Escape);
     bench.click("photo-1");
+    bench.request();
+    let file = bench.video();
+    bench.answer(Ok(Response::Opened(opened(&file))));
 
-    assert!(bench.rt.state.viewer.as_ref().unwrap().sound.is_muted);
+    assert!(is_muted(&bench));
+}
+
+#[test]
+fn a_photo_that_is_gone_says_so() {
+    let mut bench = usual(9, 3);
+    bench.rt.state.equip(Arc::new(|| {}));
+    bench.click("photo-4");
+    assert_eq!(bench.answer_open(), ItemId(4));
+    bench.wait_until("the error", |bench| {
+        bench.shows("This photo cannot be read")
+    });
+}
+
+#[test]
+fn a_photo_is_opened_again_after_the_service_was_away() {
+    let mut bench = usual(1, 1);
+    bench.click("photo-1");
+    bench.request();
+    bench.answer(Err("the service was stopped".to_owned()));
+    assert!(bench.shows("The service was stopped"));
+
+    bench.tell(Event::Snapshot(Box::new(snapshot(photos(1, 1)))));
+    assert!(!bench.shows("The service was stopped"));
+    assert_eq!(bench.answer_open(), ItemId(1));
 }
 
 #[test]

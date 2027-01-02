@@ -37,7 +37,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.libraries.is_empty() {
         return root
-            .child(welcome::view(&p, width, height))
+            .child(welcome::view(s, &p, width, height))
             .children(drives::prompt(s, &p))
             .children(toast(s, &p));
     }

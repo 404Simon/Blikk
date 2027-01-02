@@ -23,7 +23,7 @@ use crate::scroll::Scroll;
 use crate::selection::Selection;
 use crate::shell::{self, MARGIN};
 use crate::viewer::{Sound, Viewer};
-use crate::{import_page, photos};
+use crate::{import_page, photos, welcome};
 
 const TOAST_SECONDS: f64 = 5.0;
 
@@ -67,8 +67,10 @@ pub(crate) struct State {
     pub(crate) albums: Vec<Album>,
     pub(crate) new_drives: Vec<Drive>,
     pub(crate) put_off: HashSet<String>,
+    pub(crate) pictures_folder: Option<PathBuf>,
     pub(crate) route: Route,
     pub(crate) shown: Vec<Item>,
+    hidden: Vec<(LibraryId, usize)>,
     pub(crate) layout: Rc<Layout>,
     pub(crate) scroll: Rc<Scroll>,
     pub(crate) covers: HashMap<AlbumId, Item>,
@@ -102,8 +104,10 @@ impl State {
             albums: Vec::new(),
             new_drives: Vec::new(),
             put_off: HashSet::new(),
+            pictures_folder: welcome::pictures_folder(),
             route: Route::Photos,
             shown: Vec::new(),
+            hidden: Vec::new(),
             layout: Rc::default(),
             scroll: Rc::default(),
             covers: HashMap::new(),
@@ -124,6 +128,7 @@ impl State {
     }
 
     pub(crate) fn receive(&mut self, event: Event, tx: &mut Tx) {
+        let is_new_connection = matches!(event, Event::Snapshot(_));
         match event {
             Event::Snapshot(snapshot) => {
                 self.timeline = Timeline::new(snapshot.items);
@@ -134,6 +139,8 @@ impl State {
                 self.importing.opening = None;
                 self.set_import(snapshot.import, tx);
                 self.set_shots(snapshot.shots, tx);
+                self.dialog
+                    .take_if(|dialog| matches!(dialog, Dialog::ChooseLibrary));
                 self.is_loaded = true;
                 tx.instant();
             }
@@ -179,6 +186,9 @@ impl State {
             };
         }
         self.refresh(tx);
+        if is_new_connection {
+            self.view_again(tx);
+        }
     }
 
     fn is_route_known(&self) -> bool {
@@ -206,7 +216,13 @@ impl State {
     }
 
     pub(crate) fn hidden_by_drives(&self) -> Vec<(&Library, usize)> {
-        let members = self.route_members();
+        let hidden = self.hidden.iter();
+        hidden
+            .filter_map(|(library, hidden)| Some((self.library(*library)?, *hidden)))
+            .collect()
+    }
+
+    fn count_hidden(&self, members: Option<&HashSet<ItemId>>) -> Vec<(LibraryId, usize)> {
         self.libraries
             .iter()
             .filter(|library| library.presence == Presence::Offline)
@@ -221,11 +237,9 @@ impl State {
             .map(|library| {
                 let hidden = self.timeline.items().iter().filter(|item| {
                     item.library == library.id
-                        && members
-                            .as_ref()
-                            .is_none_or(|members| members.contains(&item.id))
+                        && members.is_none_or(|members| members.contains(&item.id))
                 });
-                (library, hidden.count())
+                (library.id, hidden.count())
             })
             .filter(|(_, hidden)| *hidden > 0)
             .collect()
@@ -263,6 +277,7 @@ impl State {
         } else {
             Vec::new()
         };
+        self.hidden = self.count_hidden(members.as_ref());
         self.covers = self.find_covers(&online);
         self.selection.keep_shown(&self.shown);
         if let Some(viewer) = &self.viewer

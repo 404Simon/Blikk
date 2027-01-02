@@ -197,8 +197,14 @@ fn heading(s: &State, p: &Palette, width: f32) -> El {
 }
 
 fn empty(s: &State, p: &Palette, width: f32, height: f32) -> El {
+    let is_hidden = !s.hidden_by_drives().is_empty();
     let is_importing = s.libraries.iter().any(|library| library.progress.is_some());
-    let (title, note) = if matches!(s.route, Route::Album(_)) {
+    let (title, note) = if is_hidden {
+        (
+            "These photos are on a drive",
+            "They show up here when it is plugged in.",
+        )
+    } else if matches!(s.route, Route::Album(_)) {
         (
             "This album is empty",
             "Select photos and choose “Add to album”.",
@@ -220,12 +226,13 @@ fn empty(s: &State, p: &Palette, width: f32, height: f32) -> El {
 }
 
 fn selection_bar(s: &State, p: &Palette) -> El {
-    let chosen = s.selection.in_order(&s.shown);
-    let to_add = chosen.clone();
     let remove = match s.route {
         Route::Album(album) => Some(
-            button(p, "remove-from-album", "Remove from album", Look::Quiet)
-                .on_press(move |s: &mut State| albums::remove_items(s, album, chosen.clone())),
+            button(p, "remove-from-album", "Remove from album", Look::Quiet).on_press(
+                move |s: &mut State| {
+                    albums::remove_items(s, album, s.selection.in_order(&s.shown));
+                },
+            ),
         ),
         Route::Photos | Route::Library(_) | Route::Albums | Route::Import | Route::Settings => None,
     };
@@ -275,8 +282,8 @@ fn selection_bar(s: &State, p: &Palette) -> El {
                                 .font(theme::BODY_STRONG)
                                 .color(p.on_accent),
                         )
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            dialogs::choose_album(s, to_add.clone(), tx);
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            dialogs::choose_album(s, s.selection.in_order(&s.shown), tx);
                         }),
                 ),
         )

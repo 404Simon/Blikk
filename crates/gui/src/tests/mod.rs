@@ -183,6 +183,18 @@ fn an_unplugged_drive_hides_its_photos_and_asks_for_it() {
 }
 
 #[test]
+fn an_album_on_an_unplugged_drive_is_not_called_empty() {
+    let mut offline = with_drive(Presence::Offline);
+    offline.albums = vec![album(1, &[8])];
+    let mut bench = Bench::new(SIZE, true, offline);
+    bench.click("go-albums");
+    bench.click("album-1");
+
+    assert!(bench.shows("These photos are on a drive"));
+    assert!(!bench.shows("This album is empty"));
+}
+
+#[test]
 fn a_new_drive_is_offered_until_it_is_put_off() {
     let mut bench = usual(3, 3);
     let drives = vec![drive("SANDISK"), drive("CANON")];
@@ -356,6 +368,18 @@ fn arrow_keys_walk_through_the_grid() {
     assert!(bench.element("photo-2").is_some_and(|photo| photo.focused));
     bench.press(Key::Enter);
     assert!(bench.has("viewed-2"));
+}
+
+#[test]
+fn arrow_keys_go_on_from_a_checkbox_and_a_day() {
+    let mut bench = usual(40, 20);
+    for (clicked, photo) in [("check-3", "photo-4"), ("select-day-1", "photo-1")] {
+        bench.click(clicked);
+        bench.rt.update(move |_, tx| tx.focus(clicked, false));
+        bench.settle();
+        bench.press(Key::Right);
+        assert!(bench.element(photo).is_some_and(|photo| photo.focused));
+    }
 }
 
 #[test]
