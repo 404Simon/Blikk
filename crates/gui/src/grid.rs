@@ -6,6 +6,7 @@ use jiff::civil::Date;
 use rune::{Color, El, GrowthSpec, LoopSpec, ScrollSpec, Tx, col, el, row, text};
 
 use crate::days::{day_label, duration_label, moment_label, today};
+use crate::folders;
 use crate::icons::Icon;
 use crate::layout::{Content, Day, GAP, HEADER, Row, Tile};
 use crate::pictures::Picture;
@@ -70,6 +71,10 @@ pub(crate) fn view<T: Tiled>(scene: &Scene, heading: El) -> El {
             move |s: &State, index| row_key::<T>(s, keys.rows.get(index)).into(),
             move |s: &State, index| match layout.rows.get(index) {
                 Some(Row {
+                    content: Content::Folders(shown),
+                    ..
+                }) => folders::cards(s, &p, shown.clone()),
+                Some(Row {
                     content: Content::Days(days),
                     ..
                 }) => {
@@ -94,17 +99,19 @@ pub(crate) fn view<T: Tiled>(scene: &Scene, heading: El) -> El {
             },
         )
         .virtual_row_heights(move |_: &State, index| heights.rows.get(index).map(|row| row.height));
-    let timeline = col().key(format!("{TIMELINE}-{:?}", s.route)).child(
-        col()
-            .key(TIMELINE)
-            .size(*width, *height)
-            .pl(MARGIN)
-            .pb(MARGIN)
-            .scroll(ScrollSpec::default())
-            .on_scroll_offset(s.scroll.follow(track))
-            .child(heading)
-            .child(rows),
-    );
+    let timeline = col()
+        .key(format!("{TIMELINE}-{:?}-{:?}", s.route, s.browsed_folder()))
+        .child(
+            col()
+                .key(TIMELINE)
+                .size(*width, *height)
+                .pl(MARGIN)
+                .pb(MARGIN)
+                .scroll(ScrollSpec::default())
+                .on_scroll_offset(s.scroll.follow(track))
+                .child(heading)
+                .child(rows),
+        );
     let has_items = !T::shown(s).is_empty();
     el().size(*width, *height)
         .child(timeline)
@@ -113,6 +120,7 @@ pub(crate) fn view<T: Tiled>(scene: &Scene, heading: El) -> El {
 
 fn row_key<T: Tiled>(s: &State, row: Option<&Row>) -> String {
     let (kind, item) = match row.map(|row| &row.content) {
+        Some(Content::Folders(folders)) => return format!("folders-{}", folders.start),
         Some(Content::Days(days)) => (
             "day",
             s.layout.days.get(days.start).map(|day| day.items.start),

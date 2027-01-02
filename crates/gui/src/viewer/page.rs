@@ -585,6 +585,15 @@ fn info(item: &Item, opened: Option<&Opened>, height: f32) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| s.show_in_files(&path, tx)),
         ]
     });
+    let shown = item.clone();
+    let in_folder = crate::widgets::button(
+        &p,
+        "show-in-folder",
+        say!("viewer.show_in_folder"),
+        crate::widgets::Look::Quiet,
+    )
+    .self_start()
+    .on_press(move |s: &mut State| s.show_in_folder(&shown));
     col()
         .key("info")
         .role("complementary")
@@ -603,4 +612,5 @@ fn info(item: &Item, opened: Option<&Opened>, height: f32) -> El {
         .child(fact(say!("viewer.taken"), moment_label(item.taken)))
         .children(size)
         .children(file.into_iter().flatten())
+        .child(in_folder)
 }

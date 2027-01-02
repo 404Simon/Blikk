@@ -24,11 +24,17 @@ pub(crate) fn view(scene: &Scene) -> El {
         height,
     } = scene;
     let themes = Theme::ALL.map(|theme| (theme.label(), theme == s.preferences.theme));
-    let themes = choice(p, "theme", say!("settings.theme"), &themes, |s, index| {
-        if let Some(theme) = Theme::ALL.get(index) {
-            s.preferences.set_theme(*theme);
-        }
-    });
+    let themes = choice(
+        p,
+        "theme",
+        say!("settings.theme"),
+        &themes,
+        |s, index, _| {
+            if let Some(theme) = Theme::ALL.get(index) {
+                s.preferences.set_theme(*theme);
+            }
+        },
+    );
     let appearance = col()
         .w_full()
         .gap(10.0)
@@ -96,7 +102,7 @@ fn languages(s: &State, p: &Palette) -> El {
         "language",
         say!("settings.language"),
         &labels,
-        move |s, index| {
+        move |s, index, _| {
             if let Some((_, language)) = options.get(index) {
                 s.preferences.set_language(*language);
                 s.toast = None;

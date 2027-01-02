@@ -290,7 +290,7 @@ impl State {
         }
     }
 
-    fn leave_viewer(&mut self, tx: &mut Tx) -> Option<Target> {
+    pub(crate) fn leave_viewer(&mut self, tx: &mut Tx) -> Option<Target> {
         let viewer = self.viewer.take()?;
         if let Some(pictures) = &self.pictures {
             pictures.forget_photos();

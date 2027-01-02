@@ -13,8 +13,9 @@ use crate::state::{Route, State};
 use crate::texts::{number, say, say_count};
 use crate::theme::{self, CONTROL, Palette, RADIUS, SMALL_ICON, TILE_RADIUS};
 use crate::widgets::{Look, button, enabled, icon_button, pressable, spinner};
-use crate::{albums, dialogs};
+use crate::{albums, dialogs, folders};
 
+const CONTROLS: f32 = 340.0;
 const NARROWEST: f32 = 0.5;
 const WIDEST: f32 = 3.0;
 const TITLE: f32 = 60.0;
@@ -37,8 +38,12 @@ pub(crate) fn view(scene: &Scene) -> El {
         height,
     } = scene;
     grid::view::<Item>(scene, heading(s, p, photos_width(s)))
-        .children(s.shown.is_empty().then(|| empty(s, p, *width, *height)))
+        .children(has_nothing(s).then(|| empty(s, p, *width, *height)))
         .children((!s.selection.is_empty()).then(|| selection_bar(s, p)))
+}
+
+fn has_nothing(s: &State) -> bool {
+    s.shown.is_empty() && s.subfolders().is_empty() && !s.is_looking_into_folder()
 }
 
 impl Tiled for Item {
@@ -139,6 +144,20 @@ fn heading(s: &State, p: &Palette, width: f32) -> El {
         Route::Photos | Route::Albums | Route::Connect | Route::Import | Route::Settings => None,
     }
     .unwrap_or_else(|| say!("photos.title"));
+    let title = match s.browsed().zip(s.browsed_folder()) {
+        Some((library, folder)) => folders::path(p, (library, title), folder, width - CONTROLS),
+        None => text(title)
+            .role("heading")
+            .font(theme::TITLE)
+            .color(p.ink)
+            .truncate(),
+    };
+    let folders = s.subfolders().len();
+    let count = if s.shown.is_empty() && folders > 0 {
+        say_count!("subfolders", folders)
+    } else {
+        say_count!("items", s.shown.len())
+    };
     let album = match s.route {
         Route::Album(album) => Some(albums::actions(p, album)),
         Route::Photos
@@ -183,21 +202,12 @@ fn heading(s: &State, p: &Palette, width: f32) -> El {
                         .min_w(0.0)
                         .items_baseline()
                         .gap(12.0)
-                        .child(
-                            text(title)
-                                .role("heading")
-                                .font(theme::TITLE)
-                                .color(p.ink)
-                                .truncate(),
-                        )
-                        .child(
-                            text(say_count!("items", s.shown.len()))
-                                .font(theme::tabular(theme::BODY))
-                                .color(p.soft),
-                        )
+                        .child(title)
+                        .child(text(count).font(theme::tabular(theme::BODY)).color(p.soft))
                         .children(reading(s, p)),
                 )
                 .children(album.into_iter().flatten())
+                .children(folders::switch(s, p))
                 .children(sizes(s, p)),
         )
         .children(notices)

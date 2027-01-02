@@ -14,9 +14,10 @@ use blikk_core::timeline::Timeline;
 use rune::{FileDialogOptions, Tx, Waker};
 
 use crate::dialogs::Dialog;
+use crate::folders::Folders;
 use crate::grid::Tiled;
 use crate::importing::Importing;
-use crate::layout::{Layout, Row};
+use crate::layout::{Layout, Row, Spot};
 use crate::link::Link;
 use crate::pictures::Pictures;
 use crate::preferences::Preferences;
@@ -78,6 +79,7 @@ pub(crate) struct State {
     pub(crate) layout: Rc<Layout>,
     pub(crate) scroll: Rc<Scroll>,
     pub(crate) covers: HashMap<AlbumId, Item>,
+    pub(crate) folders: Folders,
     pub(crate) sound: Sound,
     heading: f32,
     pub(crate) window: (f32, f32),
@@ -115,6 +117,7 @@ impl State {
             layout: Rc::default(),
             scroll: Rc::default(),
             covers: HashMap::new(),
+            folders: Folders::default(),
             sound: Sound::default(),
             heading: 0.0,
             window,
@@ -132,6 +135,7 @@ impl State {
     }
 
     pub(crate) fn receive(&mut self, event: Event, tx: &mut Tx) {
+        let has_new_items = matches!(event, Event::Snapshot(_) | Event::Items(_));
         let is_new_connection = matches!(event, Event::Snapshot(_));
         match event {
             Event::Snapshot(snapshot) => {
@@ -144,6 +148,7 @@ impl State {
                 self.set_import(import, tx);
                 self.set_sources(snapshot.sources, tx);
                 self.set_shots(snapshot.shots, tx);
+                self.forget_looking();
                 self.is_loaded = true;
                 tx.instant();
             }
@@ -178,6 +183,12 @@ impl State {
                 }
             }
             Event::Items(change) => self.timeline.apply(change),
+            Event::Moved(library) => {
+                if self.browsed() == Some(library) {
+                    self.folders_changed(tx);
+                }
+                return;
+            }
         }
         if self.libraries.is_empty() || !self.is_route_known() {
             let was_album = matches!(self.route, Route::Album(_));
@@ -188,6 +199,9 @@ impl State {
             };
         }
         self.refresh(tx);
+        if has_new_items {
+            self.folders_changed(tx);
+        }
         if is_new_connection {
             self.view_again(tx);
         }
@@ -258,10 +272,11 @@ impl State {
         Some(items.unwrap_or_default().iter().copied().collect())
     }
 
-    fn refresh(&mut self, tx: &mut Tx) {
+    pub(crate) fn refresh(&mut self, tx: &mut Tx) {
         let held = self.held_item();
         let online = self.online();
         let members = self.route_members();
+        let browsed = self.browsed_items();
         self.shown = if self.route.has_photos() {
             self.timeline
                 .items()
@@ -278,6 +293,11 @@ impl State {
                         .as_ref()
                         .is_none_or(|members| members.contains(&item.id)),
                 })
+                .filter(|item| {
+                    browsed
+                        .as_ref()
+                        .is_none_or(|browsed| browsed.contains(&item.id))
+                })
                 .cloned()
                 .collect()
         } else {
@@ -285,6 +305,7 @@ impl State {
         };
         self.hidden = self.count_hidden(members.as_ref());
         self.covers = self.find_covers(&online);
+        self.find_folder_covers();
         self.selection.keep_shown(&self.shown);
         self.close_lost_viewer(tx);
         self.arrange(held, tx);
@@ -312,7 +333,8 @@ impl State {
             let layout = Layout::new(&self.importing.shown, width, row_height);
             (Rc::new(layout), import_page::heading_height(self))
         } else {
-            let layout = Layout::new(&self.shown, width, row_height);
+            let folders = self.subfolders().len();
+            let layout = Layout::with_folders(folders, &self.shown, width, row_height);
             (Rc::new(layout), photos::heading_height(self))
         };
         let content = f64::from(self.heading + MARGIN) + self.layout.height;
@@ -356,7 +378,20 @@ impl State {
 
     pub(crate) fn reveal(&self, target: Target, tx: &mut Tx) {
         let index = self.place_of(target);
-        let Some(row) = index.and_then(|index| self.row_of(index)) else {
+        let Some(index) = index else {
+            return;
+        };
+        self.bring_into_view(Spot::Item(index), tx);
+        let key = match target {
+            Target::Item(item) => Item::key(item),
+            Target::Shot(shot) => Shot::key(shot),
+        };
+        tx.focus_when_shown(key, false);
+    }
+
+    pub(crate) fn bring_into_view(&self, spot: Spot, tx: &mut Tx) {
+        let row = self.layout.row_with(spot);
+        let Some(row) = row.and_then(|row| self.layout.rows.get(row)) else {
             return;
         };
         let top = f64::from(self.heading) + row.top;
@@ -366,11 +401,6 @@ impl State {
             self.scroll
                 .jump((top - (window - height) / 2.0).max(0.0), tx);
         }
-        let key = match target {
-            Target::Item(item) => Item::key(item),
-            Target::Shot(shot) => Shot::key(shot),
-        };
-        tx.focus_when_shown(key, false);
     }
 
     fn held_item(&self) -> Option<Held> {
@@ -392,9 +422,9 @@ impl State {
         })
     }
 
-    pub(crate) fn first_in_view(&self) -> Option<usize> {
+    pub(crate) fn first_in_view(&self) -> Option<Spot> {
         let into = self.scroll.offset() - f64::from(self.heading);
-        self.layout.first_item_at(into.max(0.0))
+        self.layout.first_spot_at(into.max(0.0))
     }
 
     pub(crate) fn position(&self, item: ItemId) -> Option<usize> {
@@ -431,18 +461,35 @@ impl State {
 
     pub(crate) fn go_to(&mut self, route: Route, tx: &mut Tx) {
         if self.route == route {
-            tx.scroll_to(crate::scroll::TIMELINE, 0.0, 0.0);
+            let is_inside = self
+                .browsed_folder()
+                .is_some_and(|folder| !folder.is_empty());
+            if is_inside {
+                self.open_root(tx);
+            } else {
+                tx.scroll_to(crate::scroll::TIMELINE, 0.0, 0.0);
+            }
             return;
         }
         if self.route == Route::Import {
             self.importing.selection.clear();
             self.ask(Request::LeaveImport, |_, _, _| {});
         }
+        self.enter(route, tx);
+        self.open_root(tx);
+    }
+
+    pub(crate) fn enter(&mut self, route: Route, tx: &mut Tx) {
         self.route = route;
+        self.folders = Folders::default();
+        self.start_at_the_top();
+        self.refresh(tx);
+    }
+
+    pub(crate) fn start_at_the_top(&mut self) {
         self.selection.clear();
         self.layout = Rc::default();
         self.scroll = Rc::default();
-        self.refresh(tx);
     }
 
     pub(crate) fn press_item(&mut self, item: ItemId, tx: &mut Tx) {
@@ -520,6 +567,7 @@ impl State {
     }
 
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.look_again(tx);
         let is_over = self
             .toast
             .as_ref()

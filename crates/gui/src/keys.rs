@@ -2,8 +2,9 @@ use blikk_core::import::{Shot, ShotId};
 use blikk_core::item::Item;
 use rune::{Key, KeyEvent, Mods, Tx};
 
+use crate::folders;
 use crate::grid::{CHECK_KEY, DAY_KEY, Tiled};
-use crate::layout::{Layout, RowStep};
+use crate::layout::{Spot, Step};
 use crate::state::{Route, State};
 use crate::viewer::Target;
 
@@ -27,7 +28,10 @@ pub(crate) fn capture(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.route == Route::Import {
         return in_import(s, event, tx);
     }
-    if s.shown.is_empty() {
+    if event.key == Key::Backspace && event.mods == Mods::default() && s.leave_folder(tx) {
+        return true;
+    }
+    if s.layout.rows.is_empty() {
         return false;
     }
     if event.is_command('a') {
@@ -78,17 +82,18 @@ fn in_import(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     reason = "keys without a meaning here are left to the rest of the app"
 )]
 fn move_focus<T: Tiled>(s: &State, key: &Key, tx: &mut Tx) -> bool {
-    let step: fn(&Layout, usize) -> Option<usize> = match key {
-        Key::Left => |_, index| index.checked_sub(1),
-        Key::Right => |_, index| index.checked_add(1),
-        Key::Up => |layout, index| layout.item_beside(index, RowStep::Up),
-        Key::Down => |layout, index| layout.item_beside(index, RowStep::Down),
+    let step = match key {
+        Key::Left => Step::Left,
+        Key::Right => Step::Right,
+        Key::Up => Step::Up,
+        Key::Down => Step::Down,
         _ => return false,
     };
     let shown = T::shown(s);
     let position = |number: &str| {
         let number = number.parse::<i64>().ok()?;
-        shown.iter().position(|item| T::number(item.id()) == number)
+        let position = shown.iter().position(|item| T::number(item.id()) == number);
+        position.map(Spot::Item)
     };
     let next = match tx.focused() {
         Some(focused) => {
@@ -96,17 +101,24 @@ fn move_focus<T: Tiled>(s: &State, key: &Key, tx: &mut Tx) -> bool {
                 .strip_prefix(T::KEY)
                 .or_else(|| focused.strip_prefix(CHECK_KEY));
             if let Some(tile) = tile {
-                position(tile).map_or_else(|| s.first_in_view(), |index| step(&s.layout, index))
+                position(tile).map_or_else(|| s.first_in_view(), |spot| s.layout.beside(spot, step))
             } else if let Some(first) = focused.strip_prefix(DAY_KEY) {
                 position(first)
+            } else if let Some(folder) = focused.strip_prefix(folders::KEY) {
+                let folder = folder.parse().ok().map(Spot::Folder);
+                folder.and_then(|folder| s.layout.beside(folder, step))
             } else {
                 return false;
             }
         }
         None => s.first_in_view(),
     };
-    if let Some(item) = next.and_then(|index| shown.get(index)) {
-        tx.focus_and_reveal(T::key(item.id()), true);
+    let key = next.and_then(|spot| match spot {
+        Spot::Folder(folder) => Some(format!("{}{folder}", folders::KEY)),
+        Spot::Item(item) => shown.get(item).map(|item| T::key(item.id())),
+    });
+    if let Some(key) = key {
+        tx.focus_and_reveal(key, true);
     }
     true
 }

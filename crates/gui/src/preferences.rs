@@ -12,6 +12,7 @@ const LANGUAGE: &str = "language";
 const SIDEBAR: &str = "sidebar";
 const ROW_HEIGHT: &str = "row_height";
 const IMPORT_LIBRARY: &str = "import_library";
+const FOLDERS: &str = "folders";
 pub(crate) const ROW_HEIGHTS: [f32; 6] = [72.0, 104.0, 144.0, 192.0, 256.0, 360.0];
 const USUAL_ROW_HEIGHT: usize = 2;
 
@@ -52,6 +53,7 @@ pub(crate) struct Preferences {
     language: Option<&'static str>,
     row_height: usize,
     import_library: Option<LibraryId>,
+    folders: Vec<i64>,
 }
 
 impl Preferences {
@@ -74,6 +76,7 @@ impl Preferences {
                 .filter(|index| *index < ROW_HEIGHTS.len())
                 .unwrap_or(USUAL_ROW_HEIGHT),
             import_library: store.get(IMPORT_LIBRARY).map(LibraryId),
+            folders: store.get(FOLDERS).unwrap_or_default(),
             changes,
         };
         thread::spawn(move || {
@@ -121,6 +124,19 @@ impl Preferences {
             self.import_library = Some(library);
             self.save(move |store| store.set(IMPORT_LIBRARY, &library.0));
         }
+    }
+
+    pub(crate) fn has_folders(&self, library: LibraryId) -> bool {
+        self.folders.contains(&library.0)
+    }
+
+    pub(crate) fn set_folders(&mut self, library: LibraryId, as_folders: bool) {
+        self.folders.retain(|known| *known != library.0);
+        if as_folders {
+            self.folders.push(library.0);
+        }
+        let folders = self.folders.clone();
+        self.save(move |store| store.set(FOLDERS, &folders));
     }
 
     pub(crate) fn row_height(&self) -> f32 {

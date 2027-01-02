@@ -126,6 +126,10 @@ fn described(request: &Request) -> String {
         Request::AddToAlbum { album, .. } => format!("add to album {}", album.0),
         Request::RemoveFromAlbum { album, .. } => format!("remove from album {}", album.0),
         Request::Open(item) => format!("open item {}", item.0),
+        Request::Browse { library, folder } => {
+            format!("browse {} in library {}", folder.display(), library.0)
+        }
+        Request::FindFolder(item) => format!("find the folder of item {}", item.0),
         Request::Locate(library) => format!("locate library {}", library.0),
         Request::ChooseFolder { folder, .. } => format!("choose the folder {}", folder.display()),
         Request::OpenImport { library, .. } => format!("open an import into {}", library.0),
@@ -144,6 +148,7 @@ const fn takes_long(request: &Request) -> bool {
     matches!(
         request,
         Request::Open(_)
+            | Request::Browse { .. }
             | Request::Preview(_)
             | Request::OpenShot(_)
             | Request::Folders(_)

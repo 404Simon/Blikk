@@ -86,7 +86,7 @@ pub(crate) fn choice(
     key: &str,
     label: &str,
     options: &[(&str, bool)],
-    choose: impl Fn(&mut State, usize) + 'static,
+    choose: impl Fn(&mut State, usize, &mut Tx) + 'static,
 ) -> El {
     let choose = Rc::new(choose);
     let options = options.iter().enumerate().map(|(index, (option, chosen))| {
@@ -105,7 +105,7 @@ pub(crate) fn choice(
             .fill(fill)
             .hover_fill(hover)
             .child(text(*option).font(theme::SMALL_STRONG).color(ink))
-            .on_press(move |s: &mut State| choose(s, index))
+            .on_press(move |s: &mut State, tx: &mut Tx| choose(s, index, tx))
     });
     row()
         .role("radiogroup")

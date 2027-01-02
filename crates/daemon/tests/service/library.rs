@@ -4,6 +4,7 @@
 )]
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use blikk_core::item::{ItemId, Presence, Thumbnail};
@@ -48,6 +49,34 @@ fn changes_in_the_folder_show_up_on_their_own() {
     fs::remove_file(bench.pictures().join("new/b.jpg")).unwrap();
     view.wait_for_thumbnails(1);
     assert_eq!(view.items()[0].id, id);
+}
+
+#[test]
+fn a_library_is_browsed_by_folder() {
+    let bench = Bench::start();
+    bench.photo("2025/cats/a.jpg", 1);
+    let mut view = bench.view();
+    let library = bench.add_library(&view);
+    view.wait_for_thumbnails(1);
+    let id = view.items()[0].id;
+    let find = || match view.ask(Request::FindFolder(id)) {
+        Ok(Response::FolderFound(folder)) => folder,
+        other => panic!("{other:?}"),
+    };
+    let folder = find();
+    assert_eq!(folder, Path::new("2025/cats"));
+    let Ok(Response::Browsed(contents)) = view.ask(Request::Browse { library, folder }) else {
+        panic!("the folder is not browsed");
+    };
+    assert_eq!(contents.items, [id]);
+    assert_eq!(contents.folders, []);
+
+    let pictures = bench.pictures();
+    fs::rename(pictures.join("2025/cats"), pictures.join("2025/dogs")).unwrap();
+    view.wait_until("hearing of the move", |view| view.moves > 0);
+    let found = view.ask(Request::FindFolder(id));
+    let moved = PathBuf::from("2025/dogs");
+    assert!(matches!(found, Ok(Response::FolderFound(folder)) if folder == moved));
 }
 
 #[test]

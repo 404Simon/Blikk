@@ -295,6 +295,16 @@ impl Hub {
                 hub.change_albums(|store| store.remove_from_album(album, &items))?;
             }
             Request::Open(item) => return hub.open_item(item).map(Response::Opened),
+            Request::Browse { library, folder } => {
+                return Ok(Response::Browsed(
+                    hub.state().store.browse(library, &folder)?,
+                ));
+            }
+            Request::FindFolder(item) => {
+                let files = hub.state().store.files(item)?.ok_or(Error::Gone)?;
+                let folder = files.path.parent().unwrap_or_else(|| Path::new(""));
+                return Ok(Response::FolderFound(folder.to_owned()));
+            }
             Request::Locate(library) => return hub.locate(library).map(Response::Located),
             Request::ChooseFolder { library, folder } => {
                 let root = hub.locate(library)?.canonicalize()?;
@@ -426,7 +436,11 @@ impl Hub {
 
     #[tracing::instrument(level = "debug", skip_all)]
     pub(crate) fn apply(&self, library: LibraryId, plan: &Plan) -> Result<(), Error> {
-        self.change_items(|store| store.apply(library, plan))
+        self.change_items(|store| store.apply(library, plan))?;
+        if !plan.moved.is_empty() {
+            self.state().tell(Event::Moved(library));
+        }
+        Ok(())
     }
 
     pub(crate) fn inspected(&self, results: &[(Job, Inspection)]) -> Result<(), Error> {

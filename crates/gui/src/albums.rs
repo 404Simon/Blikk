@@ -1,22 +1,17 @@
-use blikk_core::item::{Album, AlbumId, Item, ItemId};
+use blikk_core::item::{Album, AlbumId, ItemId};
 use blikk_core::protocol::Request;
-use rune::{El, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
+use rune::{El, ScrollSpec, Tx, col, row, text};
 
+use crate::cards::{Card, Cards, GAP};
 use crate::dialogs::{self, Dialog};
 use crate::icons::Icon;
-use crate::numbers::float;
-use crate::pictures::Picture;
 use crate::shell::{MARGIN, Scene};
 use crate::state::{Route, State};
 use crate::texts::{say, say_count};
 use crate::theme::{self, Palette};
-use crate::widgets::{Look, button, icon_button, pressable};
+use crate::widgets::{Look, button, icon_button};
 
 const TITLE: f32 = 60.0;
-const COVER: f32 = 168.0;
-const GAP: f32 = 16.0;
-const MOST_COLUMNS: usize = 64;
-const COVER_RADIUS: f32 = 10.0;
 
 pub(crate) fn view(scene: &Scene) -> El {
     let Scene {
@@ -25,16 +20,8 @@ pub(crate) fn view(scene: &Scene) -> El {
         width,
         height,
     } = scene;
-    let inner = width - MARGIN * 2.0;
-    let columns = (1..=MOST_COLUMNS)
-        .take_while(|columns| float(*columns) * (COVER + GAP) - GAP <= inner)
-        .last()
-        .unwrap_or(1);
-    let cover = (inner - GAP * float(columns - 1)) / float(columns);
-    let covers = s
-        .albums
-        .iter()
-        .map(|album| card(s, p, album, s.covers.get(&album.id), cover));
+    let size = Cards::within(width - MARGIN * 2.0).size;
+    let covers = s.albums.iter().map(|album| card(s, p, album, size));
     col()
         .key("albums")
         .size(*width, *height)
@@ -74,42 +61,17 @@ pub(crate) fn view(scene: &Scene) -> El {
         }))
 }
 
-fn card(s: &State, p: &Palette, album: &Album, first: Option<&Item>, size: f32) -> El {
+fn card(s: &State, p: &Palette, album: &Album, size: f32) -> El {
     let id = album.id;
-    let face = el()
-        .size(size, size)
-        .radius(COVER_RADIUS)
-        .clip_rounded(COVER_RADIUS)
-        .fill(p.raised)
-        .center();
-    let picture = first
-        .zip(s.pictures.as_ref())
-        .map(|(item, pictures)| pictures.thumbnail(item, size * s.scale));
-    let face = match picture {
-        Some(Picture::Shown(image)) => face.pixels_fit(image.pixels(), SurfaceFit::Fill),
-        Some(Picture::Pending | Picture::Failed) | None => {
-            face.child(Icon::Album.draw(32.0).color(p.soft))
-        }
+    let card = Card {
+        key: format!("album-{}", id.0),
+        name: &album.name,
+        count: say_count!("items", album.items.len()),
+        cover: s.covers.get(&id),
+        icon: Icon::Album,
     };
-    let count = say_count!("items", album.items.len());
-    pressable(
-        col().key(format!("album-{}", id.0)),
-        "link",
-        format!("{}, {count}", album.name),
-    )
-    .w(size)
-    .radius(COVER_RADIUS)
-    .press_scale(0.98)
-    .child(face)
-    .child(
-        text(album.name.as_str())
-            .font(theme::BODY_STRONG)
-            .color(p.ink)
-            .truncate()
-            .pt(10.0),
-    )
-    .child(text(count).font(theme::SMALL).color(p.soft))
-    .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(Route::Album(id), tx))
+    card.draw(s, p, size)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.go_to(Route::Album(id), tx))
 }
 
 pub(crate) fn actions(p: &Palette, album: AlbumId) -> [El; 2] {

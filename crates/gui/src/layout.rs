@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use jiff::civil::Date;
 
+use crate::cards::Cards;
 use crate::days::day_of;
 use crate::grid::Tiled;
 use crate::numbers::float;
@@ -27,6 +28,7 @@ pub(crate) struct Day {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Content {
+    Folders(Range<usize>),
     Days(Range<usize>),
     Tiles(Range<usize>),
 }
@@ -46,6 +48,7 @@ pub(crate) struct Month {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Layout {
+    pub(crate) folders: Vec<Tile>,
     pub(crate) tiles: Vec<Tile>,
     pub(crate) days: Vec<Day>,
     pub(crate) rows: Vec<Row>,
@@ -55,12 +58,28 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(crate) fn new(items: &[impl Tiled], width: f32, row_height: f32) -> Self {
+        Self::with_folders(0, items, width, row_height)
+    }
+
+    pub(crate) fn with_folders(
+        folders: usize,
+        items: &[impl Tiled],
+        width: f32,
+        row_height: f32,
+    ) -> Self {
         let mut builder = Builder {
             width,
             row_height,
             layout: Self::default(),
             shared: None,
         };
+        let cards = Cards::within(width);
+        builder.layout.folders = (0..folders).map(|folder| cards.tile(folder)).collect();
+        for first in (0..folders).step_by(cards.columns) {
+            let row = first..folders.min(first + cards.columns);
+            let content = Content::Folders(row);
+            builder.layout.add_row(cards.row_height(), content);
+        }
         let mut start = 0;
         for day in items.chunk_by(|one, other| day_of(one.taken()) == day_of(other.taken())) {
             if let Some(first) = day.first() {
@@ -104,6 +123,7 @@ impl Layout {
 
     pub(crate) fn row_of(&self, item: usize) -> Option<usize> {
         let after = self.rows.partition_point(|row| match &row.content {
+            Content::Folders(_) => true,
             Content::Days(days) => self
                 .days
                 .get(days.start)
@@ -116,12 +136,23 @@ impl Layout {
     }
 
     pub(crate) fn first_item_at(&self, top: f64) -> Option<usize> {
+        match self.first_spot_at(top)? {
+            Spot::Folder(_) => None,
+            Spot::Item(item) => Some(item),
+        }
+    }
+
+    pub(crate) fn first_spot_at(&self, top: f64) -> Option<Spot> {
         let row = self
             .rows
             .partition_point(|row| row.top + f64::from(row.height) <= top);
         match &self.rows.get(row)?.content {
-            Content::Days(days) => self.days.get(days.start).map(|day| day.items.start),
-            Content::Tiles(tiles) => Some(tiles.start),
+            Content::Folders(folders) => Some(Spot::Folder(folders.start)),
+            Content::Days(days) => {
+                let day = self.days.get(days.start)?;
+                Some(Spot::Item(day.items.start))
+            }
+            Content::Tiles(tiles) => Some(Spot::Item(tiles.start)),
         }
     }
 
@@ -130,33 +161,74 @@ impl Layout {
         self.months.get(after.saturating_sub(1))
     }
 
-    pub(crate) fn item_beside(&self, item: usize, rows: RowStep) -> Option<usize> {
-        let row = self.row_of(item)?;
-        let middle = self.tiles.get(item)?;
-        let middle = middle.left + middle.width / 2.0;
-        let mut others: Box<dyn Iterator<Item = usize>> = match rows {
-            RowStep::Up => Box::new((0..row).rev()),
-            RowStep::Down => Box::new(row + 1..self.rows.len()),
+    pub(crate) fn row_with(&self, spot: Spot) -> Option<usize> {
+        match spot {
+            Spot::Folder(folder) => self.rows.iter().position(
+                |row| matches!(&row.content, Content::Folders(folders) if folders.contains(&folder)),
+            ),
+            Spot::Item(item) => self.row_of(item),
+        }
+    }
+
+    fn tile(&self, spot: Spot) -> Option<&Tile> {
+        match spot {
+            Spot::Folder(folder) => self.folders.get(folder),
+            Spot::Item(item) => self.tiles.get(item),
+        }
+    }
+
+    pub(crate) fn beside(&self, spot: Spot, step: Step) -> Option<Spot> {
+        match step {
+            Step::Left => match spot {
+                Spot::Folder(folder) => folder.checked_sub(1).map(Spot::Folder),
+                Spot::Item(0) => self.folders.len().checked_sub(1).map(Spot::Folder),
+                Spot::Item(item) => Some(Spot::Item(item - 1)),
+            },
+            Step::Right => match spot {
+                Spot::Folder(folder) if folder + 1 < self.folders.len() => {
+                    Some(Spot::Folder(folder + 1))
+                }
+                Spot::Folder(_) => Some(Spot::Item(0)),
+                Spot::Item(item) => Some(Spot::Item(item + 1)),
+            },
+            Step::Up => self.nearest(spot, (0..self.row_with(spot)?).rev()),
+            Step::Down => self.nearest(spot, self.row_with(spot)? + 1..self.rows.len()),
+        }
+    }
+
+    fn nearest(&self, spot: Spot, mut rows: impl Iterator<Item = usize>) -> Option<Spot> {
+        let tile = self.tile(spot)?;
+        let middle = tile.left + tile.width / 2.0;
+        let closest = |spots: Range<usize>, spot: fn(usize) -> Spot| {
+            spots.map(spot).min_by(|one, other| {
+                self.distance(*one, middle)
+                    .total_cmp(&self.distance(*other, middle))
+            })
         };
-        let tiles = others.find_map(|row| match &self.rows.get(row)?.content {
+        rows.find_map(|row| match &self.rows.get(row)?.content {
+            Content::Folders(folders) => closest(folders.clone(), Spot::Folder),
             Content::Days(_) => None,
-            Content::Tiles(tiles) => Some(tiles.clone()),
-        })?;
-        tiles.min_by(|one, other| {
-            self.distance(*one, middle)
-                .total_cmp(&self.distance(*other, middle))
+            Content::Tiles(tiles) => closest(tiles.clone(), Spot::Item),
         })
     }
 
-    fn distance(&self, item: usize, x: f32) -> f32 {
-        self.tiles.get(item).map_or(f32::INFINITY, |tile| {
+    fn distance(&self, spot: Spot, x: f32) -> f32 {
+        self.tile(spot).map_or(f32::INFINITY, |tile| {
             (tile.left - x).max(x - tile.left - tile.width).max(0.0)
         })
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowStep {
+pub(crate) enum Spot {
+    Folder(usize),
+    Item(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Left,
+    Right,
     Up,
     Down,
 }
@@ -354,6 +426,37 @@ mod tests {
                 Content::Tiles(11..12),
             ]
         );
+    }
+
+    #[test]
+    fn folders_come_first_and_are_walked_through_like_photos() {
+        let items = on_days(&[9]);
+        let layout = Layout::with_folders(7, &items, WIDTH, ROW);
+        let Cards { columns, size } = Cards::within(WIDTH);
+        assert_eq!((columns, layout.folders.len()), (5, 7));
+        assert!((layout.folders[4].left + size - WIDTH).abs() < 0.1);
+        assert_eq!(layout.rows[0].content, Content::Folders(0..5));
+        assert_eq!(layout.rows[1].content, Content::Folders(5..7));
+        assert_eq!(layout.rows[2].content, Content::Days(0..1));
+
+        for (from, step, to) in [
+            (Spot::Folder(0), Step::Left, None),
+            (Spot::Folder(0), Step::Up, None),
+            (Spot::Folder(0), Step::Down, Some(Spot::Folder(5))),
+            (Spot::Folder(4), Step::Down, Some(Spot::Folder(6))),
+            (Spot::Folder(4), Step::Right, Some(Spot::Folder(5))),
+            (Spot::Folder(5), Step::Down, Some(Spot::Item(0))),
+            (Spot::Folder(6), Step::Right, Some(Spot::Item(0))),
+            (Spot::Item(0), Step::Left, Some(Spot::Folder(6))),
+            (Spot::Item(0), Step::Up, Some(Spot::Folder(5))),
+            (Spot::Item(4), Step::Up, Some(Spot::Item(1))),
+        ] {
+            assert_eq!(layout.beside(from, step), to, "{from:?} {step:?}");
+        }
+        assert_eq!(layout.first_spot_at(0.0), Some(Spot::Folder(0)));
+        assert_eq!(layout.first_item_at(0.0), None);
+        let first_photos = layout.rows[3].top;
+        assert_eq!(layout.first_item_at(first_photos), Some(0));
     }
 
     #[test]

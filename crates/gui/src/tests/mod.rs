@@ -1,4 +1,5 @@
 mod bench;
+mod folders;
 mod importing;
 mod viewer;
 
@@ -9,6 +10,7 @@ use blikk_core::timeline::Change;
 use rune::{Key, Mods, PathAction, PhysicalInput};
 
 use crate::days::month_label;
+use crate::layout::Spot;
 use crate::state::Route;
 use crate::{MIN_SIZE, SIZE};
 use bench::{Bench, Screen, USUAL, album, library, photo, photos, snapshot};
@@ -39,7 +41,10 @@ fn all_problems(mut visit: impl FnMut(Screen, &mut dyn FnMut(&Bench, &str))) -> 
 
 fn first_in_view(bench: &Bench) -> &Item {
     let state = &bench.rt.state;
-    state.shown.get(state.first_in_view().unwrap()).unwrap()
+    let Some(Spot::Item(first)) = state.first_in_view() else {
+        panic!("no photo is in view");
+    };
+    &state.shown[first]
 }
 
 fn drive(name: &str) -> Drive {
@@ -77,6 +82,17 @@ fn every_screen_is_accessible_and_fits_the_window() {
         check(&bench, "albums");
         bench.click("album-1");
         check(&bench, "album");
+        bench.waiting_requests();
+        folders::show_folders(&mut bench);
+        check(&bench, "folders");
+        bench.click("folder-0");
+        let deep = "2024 - a very long name for a folder with many photos from a trip";
+        let inside = folders::contents(&[(deep, 2), ("b", 3)], &[1]);
+        folders::browse(&mut bench, "2024", inside);
+        bench.click("folder-0");
+        let inside = folders::contents(&[("b", 3)], &[1]);
+        folders::browse(&mut bench, &format!("2024/{deep}"), inside);
+        check(&bench, "inside a folder");
         bench.click("go-connect");
         check(&bench, "connecting a device");
         bench.click("go-settings");
