@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout};
@@ -16,6 +16,7 @@ use blikk_core::import::{
 };
 use blikk_core::item::{LibraryId, LocalTime};
 use blikk_core::protocol::{Copy, Event};
+use blikk_import::excerpt::Excerpt;
 use blikk_import::process::{self, Address, Failure, Opening, Remote};
 use blikk_import::shelf::Placing;
 use blikk_import::source::SourceFile;
@@ -59,7 +60,7 @@ pub(crate) struct Session {
 
 struct Wanted {
     file: SourceFile,
-    content: Sender<Result<Vec<u8>, Failure>>,
+    content: Sender<Result<Excerpt, Failure>>,
 }
 
 struct Listed {
@@ -451,11 +452,12 @@ fn preview_name(device: &Device, file: &SourceFile) -> String {
     HEXLOWER.encode(&hash.finalize())
 }
 
-fn preview_extension(file: &SourceFile) -> OsString {
+fn preview_extension(address: &Address, file: &SourceFile) -> OsString {
     let mut suffix = OsString::from(".");
-    suffix.push(match Class::of(&file.path) {
-        Some(Class::Photo | Class::Raw) => file.path.extension().unwrap_or_default(),
-        Some(Class::Video) | None => OsStr::new("jpg"),
+    let is_video = Class::of(&file.path) == Some(Class::Video);
+    suffix.push(match (address, file.path.extension()) {
+        (Address::Iphone { .. }, _) if is_video => OsStr::new("jpg"),
+        (_, extension) => extension.unwrap_or_default(),
     });
     suffix
 }
@@ -657,11 +659,11 @@ impl Hub {
                 target,
             }),
             Address::Android { .. } | Address::Iphone { .. } => {
-                let content = self.fetch_preview(&session, lead)?;
-                let mut file = tempfile::Builder::new()
-                    .suffix(&preview_extension(lead))
+                let excerpt = self.fetch_preview(&session, lead)?;
+                let file = tempfile::Builder::new()
+                    .suffix(&preview_extension(&listed.address, lead))
                     .tempfile_in(&folder)?;
-                file.write_all(&content)?;
+                excerpt.write_to(file.as_file())?;
                 self.perform(Task::Draw {
                     file: file.path().to_owned(),
                     target,
@@ -670,7 +672,7 @@ impl Hub {
         })
     }
 
-    fn fetch_preview(&self, session: &Arc<Session>, file: &SourceFile) -> Result<Vec<u8>, Error> {
+    fn fetch_preview(&self, session: &Arc<Session>, file: &SourceFile) -> Result<Excerpt, Error> {
         let (content, fetched) = bounded(1);
         {
             let state = self.state();

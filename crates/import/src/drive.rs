@@ -7,6 +7,7 @@ use blikk_core::import::LeftOut;
 use blikk_library::scan::{modified, scan};
 use blikk_library::scope::Scopes;
 
+use crate::excerpt::Excerpt;
 use crate::source::{Error, Listing, Result, Source, SourceFile};
 
 const CHUNK: usize = 1024 * 1024;
@@ -89,7 +90,10 @@ impl Source for Drive {
             .map_err(|error| self.explain(&error))
     }
 
-    fn preview(&mut self, file: &SourceFile) -> Result<Vec<u8>> {
-        fs::read(self.root.join(&file.path)).map_err(|error| self.explain(&error))
+    fn preview(&mut self, file: &SourceFile) -> Result<Excerpt> {
+        let content = fs::read(self.root.join(&file.path));
+        content
+            .map(Excerpt::whole)
+            .map_err(|error| self.explain(&error))
     }
 }

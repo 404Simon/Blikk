@@ -5,11 +5,12 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use blikk_core::import::{Device, Folder, ShotId, ShotState, Stage};
+use blikk_core::import::{Device, Folder, ShotId, ShotKind, ShotState, Stage};
 use blikk_core::item::LibraryId;
 use blikk_core::protocol::{Copy, Request, Response};
+use gstreamer::prelude::*;
 
 use crate::bench::{Bench, View, photo};
 
@@ -113,6 +114,40 @@ fn photos_are_sorted_from_a_phone_in_several_rounds() {
     let in_library: BTreeSet<_> = desk.bench.contents().into_values().collect();
     assert_eq!(on_phone.len(), 20);
     assert_eq!(in_library, on_phone);
+}
+
+fn film(path: &Path) {
+    gstreamer::init().unwrap();
+    let pipeline = gstreamer::parse::launch(&format!(
+        "videotestsrc num-buffers=60 pattern=snow ! video/x-raw,width=1920,height=1080,framerate=30/1
+         ! jpegenc ! qtmux ! filesink location=\"{}\"",
+        path.display()
+    ))
+    .unwrap();
+    pipeline.set_state(gstreamer::State::Playing).unwrap();
+    let ended = pipeline.bus().unwrap().timed_pop_filtered(
+        gstreamer::ClockTime::from_seconds(20),
+        &[gstreamer::MessageType::Eos, gstreamer::MessageType::Error],
+    );
+    pipeline.set_state(gstreamer::State::Null).unwrap();
+    assert_eq!(ended.unwrap().type_(), gstreamer::MessageType::Eos);
+}
+
+#[test]
+fn the_preview_of_a_large_video_is_drawn_from_a_part_of_it() {
+    let mut desk = Desk::with_phone(1);
+    let path = desk.bench.phone().join("DCIM/Camera/film.mp4");
+    film(&path);
+    assert!(fs::metadata(path).unwrap().len() > 20_000_000);
+    desk.open();
+    let mut shots = desk.view.shots.iter();
+    let film = shots.find(|shot| shot.kind == ShotKind::Video);
+
+    let preview = Request::Preview(film.unwrap().id);
+    let Response::Previewed(preview) = desk.view.ask(preview).unwrap() else {
+        panic!("there is no preview");
+    };
+    assert!(image::open(preview).is_ok());
 }
 
 #[test]

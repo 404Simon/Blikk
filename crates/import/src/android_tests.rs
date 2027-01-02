@@ -19,6 +19,7 @@ use mtp_rs::virtual_device::{
 use tempfile::TempDir;
 
 use crate::android::Android;
+use crate::excerpt::Excerpt;
 use crate::phone::Connected;
 use crate::process::Address;
 use crate::shelf::Placing;
@@ -230,7 +231,10 @@ fn a_photo_is_found_again_when_the_phone_renumbers_its_files() {
     rekey_virtual_object(emulated.serial, Path::new("DCIM/Camera/a.jpg")).unwrap();
 
     assert_eq!(read(&mut phone, &files[0]).unwrap(), b"sea");
-    assert_eq!(phone.preview(&files[0]).unwrap(), b"sea");
+    assert_eq!(
+        phone.preview(&files[0]).unwrap(),
+        Excerpt::whole(b"sea".to_vec())
+    );
 }
 
 #[test]
@@ -322,6 +326,30 @@ fn a_phone_that_stops_answering_ends_the_import() {
 
     let error = phone.list(&mut |_| Ok(())).unwrap_err();
     assert!(matches!(error, Error::Unresponsive) && error.ends_the_import());
+}
+
+#[test]
+fn the_preview_of_a_large_video_is_a_part_of_it() {
+    let film = [
+        [20_000_000_u32.to_be_bytes(), *b"mdat"].concat(),
+        vec![7; 19_999_992],
+        [12_u32.to_be_bytes(), *b"moov"].concat(),
+        b"last".to_vec(),
+    ]
+    .concat();
+    let emulated = Emulated::new("film", &[("a.mp4", &film)]);
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+    let preview = tempfile::NamedTempFile::new().unwrap();
+
+    let excerpt = phone.preview(&files[0]).unwrap();
+    excerpt.write_to(preview.as_file()).unwrap();
+
+    let drawn = fs::read(preview).unwrap();
+    assert_eq!(drawn.len(), film.len());
+    assert!(drawn.starts_with(&film[..1_000_000]));
+    assert!(drawn.ends_with(&film[film.len() - 12..]));
+    assert_ne!(drawn, film);
 }
 
 #[test]
@@ -433,7 +461,10 @@ fn a_phone_is_imported_by_a_confined_process() {
     let on_progress = &mut |_| ControlFlow::Continue(());
     desk.remote().wait_until_unlocked(on_progress).unwrap();
     let files = desk.remote().list(on_progress).unwrap().files;
-    assert_eq!(desk.remote().preview(files[0].clone()).unwrap(), b"sea");
+    assert_eq!(
+        desk.remote().preview(files[0].clone()).unwrap(),
+        Excerpt::whole(b"sea".to_vec())
+    );
     let fetched = desk.remote().fetch(files, on_progress).unwrap();
     let placing = Placing {
         fetched: fetched[0].clone(),

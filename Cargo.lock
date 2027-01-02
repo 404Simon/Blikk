@@ -151,6 +151,7 @@ dependencies = [
  "crossbeam-channel",
  "data-encoding",
  "futures-util",
+ "gstreamer",
  "image",
  "jiff",
  "landlock",

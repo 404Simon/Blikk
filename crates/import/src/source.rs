@@ -6,6 +6,8 @@ use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::LeftOut;
 use serde::{Deserialize, Serialize};
 
+use crate::excerpt::Excerpt;
+
 const LARGEST_PREVIEW: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -118,14 +120,14 @@ pub trait Source {
         on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()>;
     fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint>;
-    fn preview(&mut self, file: &SourceFile) -> Result<Vec<u8>>;
+    fn preview(&mut self, file: &SourceFile) -> Result<Excerpt>;
 }
 
 pub(crate) fn size<T>(items: &[T]) -> u64 {
     u64::try_from(items.len()).unwrap_or(u64::MAX)
 }
 
-pub(crate) fn content(source: &mut dyn Source, file: &SourceFile) -> Result<Vec<u8>> {
+pub(crate) fn whole(source: &mut dyn Source, file: &SourceFile) -> Result<Excerpt> {
     if file.bytes > LARGEST_PREVIEW {
         return Err(Error::Unreadable(
             "it is too large for a preview".to_owned(),
@@ -136,5 +138,5 @@ pub(crate) fn content(source: &mut dyn Source, file: &SourceFile) -> Result<Vec<
         content.extend(bytes);
         Ok(())
     })?;
-    Ok(content)
+    Ok(Excerpt::whole(content))
 }

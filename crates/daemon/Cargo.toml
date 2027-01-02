@@ -32,6 +32,7 @@ tracing-subscriber.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
+gstreamer.workspace = true
 blikk-import = { workspace = true, features = ["emulator"] }
 image.workspace = true
 proptest.workspace = true

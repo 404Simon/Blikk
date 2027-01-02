@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::android::Android;
 use crate::confine;
 use crate::drive::Drive;
+use crate::excerpt::Excerpt;
 use crate::iphone::Iphone;
 use crate::shelf::{Placing, Shelf};
 use crate::source::{Error, Listing, Result, Source, SourceFile};
@@ -60,7 +61,7 @@ pub enum Report {
     Opened,
     Listed(Listing),
     Compared(Vec<Option<Fingerprint>>),
-    Previewed(Vec<u8>),
+    Previewed(Excerpt),
     Fetched(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
     Placed(#[serde(with = "blikk_core::raw")] Vec<PathBuf>),
     Failed(Failure),
@@ -293,12 +294,13 @@ impl<R: Read, W: Write> Remote<R, W> {
         Ok(())
     }
 
-    pub fn preview(&mut self, file: SourceFile) -> Answer<Vec<u8>> {
+    pub fn preview(&mut self, file: SourceFile) -> Answer<Excerpt> {
         let order = Order::Preview(file);
-        let Report::Previewed(bytes) = self.ask(&order, &mut |_| ControlFlow::Continue(()))? else {
+        let Report::Previewed(excerpt) = self.ask(&order, &mut |_| ControlFlow::Continue(()))?
+        else {
             return Err(unexpected());
         };
-        Ok(bytes)
+        Ok(excerpt)
     }
 
     pub fn list(&mut self, on_progress: &mut OnProgress) -> Answer<Listing> {

@@ -3,6 +3,7 @@ pub mod confine;
 pub mod drive;
 #[cfg(any(test, feature = "emulator"))]
 pub mod emulator;
+pub mod excerpt;
 pub mod iphone;
 pub mod phone;
 pub mod process;

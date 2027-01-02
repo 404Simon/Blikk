@@ -29,6 +29,10 @@ pub(crate) fn inspect(path: &Path) -> Result<Known> {
 }
 
 pub(crate) fn poster(path: &Path) -> Result<RgbImage> {
+    early_frame(path).or_else(|_unreadable| Player::open(path)?.frame())
+}
+
+fn early_frame(path: &Path) -> Result<RgbImage> {
     let mut player = Player::open(path)?;
     if let Some(duration) = player.duration() {
         player.seek((duration / 3).min(LATEST_POSTER))?;

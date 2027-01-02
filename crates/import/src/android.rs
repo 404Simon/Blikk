@@ -20,9 +20,10 @@ use mtp_rs::mtp::{
 
 #[cfg(feature = "emulator")]
 use crate::emulator;
+use crate::excerpt::Excerpt;
 use crate::phone::{Connected, OnChange, is_name};
 use crate::process::Address;
-use crate::source::{Error, Listing, Result, Source, SourceFile, content, size};
+use crate::source::{Error, Listing, Result, Source, SourceFile, size, whole};
 
 const APPLE: u16 = 0x05ac;
 const SECOND: i64 = 1_000_000_000;
@@ -317,28 +318,40 @@ impl Source for Android {
     fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint> {
         self.with(file, |storage, handle| {
             Fingerprint::of(file.bytes, |offset, length| {
-                let mut sample = Vec::new();
-                while let Some(missing) = length.checked_sub(size(&sample)).filter(|left| *left > 0)
-                {
-                    let wanted = u32::try_from(missing).unwrap_or(u32::MAX);
-                    let start = offset + size(&sample);
-                    let bytes = block_on(storage.read_range(handle, start, wanted))?;
-                    if bytes.is_empty() {
-                        return Err(MtpError::NotFound);
-                    }
-                    sample.extend(bytes);
-                }
-                Ok(sample)
+                read_part(storage, handle, offset, length)
             })
         })
     }
 
-    fn preview(&mut self, file: &SourceFile) -> Result<Vec<u8>> {
+    fn preview(&mut self, file: &SourceFile) -> Result<Excerpt> {
         if Class::of(&file.path) == Some(Class::Video) {
-            return self.with(file, |storage, handle| block_on(storage.thumbnail(handle)));
+            return Excerpt::of_video(file.bytes, |offset, length| {
+                self.with(file, |storage, handle| {
+                    read_part(storage, handle, offset, length)
+                })
+            });
         }
-        content(self, file)
+        whole(self, file)
     }
+}
+
+fn read_part(
+    storage: &Storage,
+    handle: ObjectHandle,
+    offset: u64,
+    length: u64,
+) -> std::result::Result<Vec<u8>, MtpError> {
+    let mut part = Vec::new();
+    while let Some(missing) = length.checked_sub(size(&part)).filter(|left| *left > 0) {
+        let wanted = u32::try_from(missing).unwrap_or(u32::MAX);
+        let start = offset + size(&part);
+        let bytes = block_on(storage.read_range(handle, start, wanted))?;
+        if bytes.is_empty() {
+            return Err(MtpError::NotFound);
+        }
+        part.extend(bytes);
+    }
+    Ok(part)
 }
 
 fn receive(

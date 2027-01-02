@@ -14,6 +14,7 @@ use proptest::prelude::*;
 use tempfile::TempDir;
 
 use crate::emulator::iphone::{Iphone as Emulated, NAME, Trust, UDID};
+use crate::excerpt::Excerpt;
 use crate::phone::Connected;
 
 use super::muxer::Event;
@@ -134,7 +135,10 @@ fn a_phone_lists_its_camera_roll_and_names_the_rest() {
             .iter()
             .all(|file| file.modified == Some(taken))
     );
-    assert_eq!(content(&mut phone, &listing.files[1]).unwrap(), b"film");
+    assert_eq!(
+        whole(&mut phone, &listing.files[1]).unwrap(),
+        Excerpt::whole(b"film".to_vec())
+    );
     assert!(!bench.phone.has_been_changed());
     assert_eq!(bench.phone.opened_files(), 0);
 }
@@ -198,7 +202,10 @@ fn a_phone_that_locks_later_still_hands_out_its_photos() {
     let mut phone = bench.open();
     bench.phone.lock(true);
     let files = list(&mut phone).files;
-    assert_eq!(content(&mut phone, &files[0]).unwrap(), b"sea");
+    assert_eq!(
+        whole(&mut phone, &files[0]).unwrap(),
+        Excerpt::whole(b"sea".to_vec())
+    );
 }
 
 #[test]
@@ -214,11 +221,14 @@ fn a_photo_that_changed_or_disappeared_is_not_copied() {
     fs::remove_file(bench.storage("DCIM/100APPLE/b.jpg")).unwrap();
 
     for gone in &files[..2] {
-        let read = content(&mut phone, gone);
+        let read = whole(&mut phone, gone);
         assert!(matches!(read, Err(Error::Changed)), "{read:?}");
     }
     assert!(matches!(phone.fingerprint(&files[1]), Err(Error::Changed)));
-    assert_eq!(content(&mut phone, &files[2]).unwrap(), b"hill");
+    assert_eq!(
+        whole(&mut phone, &files[2]).unwrap(),
+        Excerpt::whole(b"hill".to_vec())
+    );
 }
 
 #[test]
@@ -228,7 +238,7 @@ fn a_photo_that_changed_without_a_new_date_is_not_copied() {
     let files = list(&mut phone).files;
     bench.write("DCIM/100APPLE/a.jpg", b"a longer sea");
 
-    let read = content(&mut phone, &files[0]);
+    let read = whole(&mut phone, &files[0]);
     assert!(matches!(read, Err(Error::Changed)), "{read:?}");
 }
 
@@ -301,7 +311,7 @@ fn a_cancelled_copy_leaves_the_phone_usable() {
         let read = phone.read(&files[0], &mut |_| Err(Error::Cancelled));
         assert!(matches!(read, Err(Error::Cancelled)));
     }
-    assert_eq!(content(&mut phone, &files[0]).unwrap(), film);
+    assert_eq!(whole(&mut phone, &files[0]).unwrap(), Excerpt::whole(film));
     assert_eq!(bench.phone.opened_files(), 0);
 }
 
@@ -341,10 +351,19 @@ fn the_preview_of_a_video_is_its_largest_thumbnail() {
     let files = list(&mut phone).files;
 
     assert_eq!(files.len(), 4);
-    assert_eq!(phone.preview(&files[0]).unwrap(), b"large");
+    assert_eq!(
+        phone.preview(&files[0]).unwrap(),
+        Excerpt::whole(b"large".to_vec())
+    );
     assert!(phone.preview(&files[1]).is_err());
-    assert_eq!(phone.preview(&files[2]).unwrap(), b"photo");
-    assert_eq!(phone.preview(&files[3]).unwrap(), b"frame");
+    assert_eq!(
+        phone.preview(&files[2]).unwrap(),
+        Excerpt::whole(b"photo".to_vec())
+    );
+    assert_eq!(
+        phone.preview(&files[3]).unwrap(),
+        Excerpt::whole(b"frame".to_vec())
+    );
 }
 
 #[test]
@@ -395,7 +414,7 @@ proptest! {
         let files = list(&mut phone).files;
         let on_disk = fs::File::open(bench.storage("DCIM/100APPLE/a.jpg")).unwrap();
 
-        prop_assert_eq!(&super::content(&mut phone, &files[0]).unwrap(), &content);
+        prop_assert_eq!(&whole(&mut phone, &files[0]).unwrap(), &Excerpt::whole(content));
         prop_assert_eq!(
             phone.fingerprint(&files[0]).unwrap(),
             Fingerprint::of_file(&on_disk).unwrap()

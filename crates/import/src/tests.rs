@@ -23,6 +23,7 @@ use tempfile::TempDir;
 
 use crate::confine;
 use crate::drive::Drive;
+use crate::excerpt::Excerpt;
 use crate::process::{Address, Failure, Importer, Opening, Order, Remote, Report, run};
 use crate::shelf::{Placing, Shelf, UNFINISHED};
 use crate::source::{Error, Listing, Result, Source, SourceFile};
@@ -43,8 +44,8 @@ impl Source for Fake {
         Ok(is_locked)
     }
 
-    fn preview(&mut self, file: &SourceFile) -> Result<Vec<u8>> {
-        Ok(self.files[&file.path].clone())
+    fn preview(&mut self, file: &SourceFile) -> Result<Excerpt> {
+        Ok(Excerpt::whole(self.files[&file.path].clone()))
     }
 
     fn list(&mut self, _: &mut dyn FnMut(u64) -> Result<()>) -> Result<Listing> {

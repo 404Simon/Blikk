@@ -16,8 +16,9 @@ use blikk_library::class::{Class, kind};
 use blikk_library::scan::is_hidden;
 use plist::Dictionary;
 
+use crate::excerpt::Excerpt;
 use crate::phone::is_name;
-use crate::source::{Error, Listing, Result, Source, SourceFile, content, size};
+use crate::source::{Error, Listing, Result, Source, SourceFile, size, whole};
 
 use files::{Files, Kind, Opened};
 use lockdown::{Lockdown, Refusal};
@@ -228,12 +229,12 @@ impl Source for Iphone {
         })
     }
 
-    fn preview(&mut self, file: &SourceFile) -> Result<Vec<u8>> {
+    fn preview(&mut self, file: &SourceFile) -> Result<Excerpt> {
         if Class::of(&file.path) == Some(Class::Video) {
             let thumbnail = self.thumbnail(&file.path)?;
-            return content(self, &thumbnail);
+            return whole(self, &thumbnail);
         }
-        content(self, file)
+        whole(self, file)
     }
 }
 
