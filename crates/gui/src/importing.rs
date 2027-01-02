@@ -103,6 +103,16 @@ impl Importing {
         is_rearranged
     }
 
+    pub(crate) fn lose(&mut self) -> Option<Import> {
+        let open = self.import.clone();
+        let mut lost = open.filter(|import| import.stage != Stage::Closed)?;
+        lost.stage = Stage::Failed(Problem::Disconnected);
+        lost.copying = None;
+        self.sources
+            .retain(|source| source.device != lost.source.device);
+        Some(lost)
+    }
+
     fn is_closed(&self) -> bool {
         let import = self.import.as_ref();
         self.opening.is_none() && import.is_none_or(|import| import.stage == Stage::Closed)

@@ -78,7 +78,7 @@ fn converse(hub: Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::Re
         tracing::info!("stopping for an app of version {version}");
         return outdated.send(()).map_err(io::Error::other);
     }
-    let guest = Arc::new(Guest::arrive(hub));
+    let guest = Guest::arrive(hub);
     let (replies, finished) = unbounded();
     let mut writer = BufWriter::new(stream.try_clone()?);
     let events = Hub::listen(guest.hub());
@@ -89,12 +89,12 @@ fn converse(hub: Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::Re
         }
     });
     while let Some(Envelope { id, request }) = frame::read(&mut reader)? {
-        let guest = Arc::clone(&guest);
+        let hub = Arc::clone(guest.hub());
         let replies = replies.clone();
         let takes_long = takes_long(&request);
         let reply = move || {
             let asked = described(&request);
-            let answer = Hub::answer(guest.hub(), request).map_err(|error| {
+            let answer = Hub::answer(&hub, request).map_err(|error| {
                 tracing::warn!("could not {asked}: {error}");
                 error.problem()
             });

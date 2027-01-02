@@ -102,7 +102,10 @@ pub(crate) fn view(s: &State, p: &Palette, height: f32) -> El {
             let to = s.scroll.point_at(s.scroll.share_of(to), track);
             s.scroll.jump(to, tx);
         })
-        .on_set_value(|s: &mut State, offset, tx| s.scroll.jump(offset, tx))
+        .on_set_value(move |s: &mut State, offset, tx| {
+            let to = s.scroll.point_at(s.scroll.share_of(offset), track);
+            s.scroll.jump(to, tx);
+        })
         .on_pointer_move_any(move |at: PointerEvent, _: &mut Tx| {
             pointed.point_at((at.y - INSET) / track, track);
         })

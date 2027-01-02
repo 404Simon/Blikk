@@ -139,8 +139,9 @@ impl State {
                 self.albums = snapshot.albums;
                 self.set_new_drives(snapshot.new_drives);
                 self.importing.opening = None;
+                let import = snapshot.import.or_else(|| self.importing.lose());
+                self.set_import(import, tx);
                 self.set_sources(snapshot.sources, tx);
-                self.set_import(snapshot.import, tx);
                 self.set_shots(snapshot.shots, tx);
                 self.is_loaded = true;
                 tx.instant();

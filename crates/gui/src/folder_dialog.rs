@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use blikk_core::import::{Device, Stage};
@@ -121,6 +122,11 @@ fn name_of(folder: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
+fn key(what: &str, folder: &Path) -> String {
+    let folder = folder.as_os_str().as_bytes().escape_ascii();
+    format!("{what}-{folder}")
+}
+
 pub(crate) fn view(s: &State, p: &Palette, form: &FolderForm, height: f32) -> El {
     let device = s.importing.source().map_or("", |source| &source.name);
     let mut rows = Vec::new();
@@ -159,7 +165,7 @@ fn add_rows(p: &Palette, form: &FolderForm, folder: &Path, depth: u16, rows: &mu
     let Some(known) = form.known.get(folder) else {
         rows.push(
             text(say!("folders.loading"))
-                .key(format!("loading-{}", folder.display()))
+                .key(key("loading", folder))
                 .role("status")
                 .font(theme::SMALL)
                 .color(p.soft)
@@ -191,11 +197,7 @@ fn folder_row(p: &Palette, form: &FolderForm, folder: &Path, depth: u16) -> El {
     } else {
         is_included.then_some(Icon::Check)
     };
-    let choice = pressable(
-        row().key(format!("folder-{}", folder.display())),
-        "checkbox",
-        name.as_str(),
-    );
+    let choice = pressable(row().key(key("folder", folder)), "checkbox", name.as_str());
     let choice = if has_exceptions {
         choice.checked_mixed()
     } else {
@@ -245,22 +247,18 @@ fn arrow(p: &Palette, is_open: bool, name: &str, folder: &Path) -> El {
     };
     let label = say!("folders.inside", folder = name);
     let folder = folder.to_owned();
-    pressable(
-        el().key(format!("unfold-{}", folder.display())),
-        "button",
-        label,
-    )
-    .expanded(is_open)
-    .size(ARROW, ROW)
-    .center()
-    .radius(RADIUS)
-    .hover_fill(p.hover)
-    .child(icon.draw(SMALL_ICON).color(p.soft))
-    .on_press(move |s: &mut State| {
-        if !form(s).is_some_and(|form| form.open.remove(&folder)) {
-            unfold(s, folder.clone());
-        }
-    })
+    pressable(el().key(key("unfold", &folder)), "button", label)
+        .expanded(is_open)
+        .size(ARROW, ROW)
+        .center()
+        .radius(RADIUS)
+        .hover_fill(p.hover)
+        .child(icon.draw(SMALL_ICON).color(p.soft))
+        .on_press(move |s: &mut State| {
+            if !form(s).is_some_and(|form| form.open.remove(&folder)) {
+                unfold(s, folder.clone());
+            }
+        })
 }
 
 fn confirm(s: &mut State, _: &mut Tx) {

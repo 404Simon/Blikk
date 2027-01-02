@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use blikk_core::import::{
@@ -317,6 +319,37 @@ fn an_import_is_opened_again_when_the_service_comes_back() {
     bench.tell(Event::Snapshot(Box::new(with_camera())));
     assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
     assert_eq!(bench.rt.state.route, Route::Import);
+}
+
+#[test]
+fn an_import_the_service_forgot_is_opened_again() {
+    let mut bench = listed();
+
+    bench.tell(Event::Snapshot(Box::new(with_camera())));
+    assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
+    assert_eq!(bench.rt.state.route, Route::Import);
+}
+
+#[test]
+fn an_import_the_service_forgot_waits_for_its_device() {
+    let mut bench = listed();
+
+    bench.tell(Event::Snapshot(Box::new(snapshot(photos(3, 3)))));
+    assert!(bench.has("connect-again"));
+    bench.tell(Event::Sources(vec![camera()]));
+
+    assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
+}
+
+#[test]
+fn an_import_the_service_forgot_out_of_sight_is_announced() {
+    let mut bench = listed();
+    bench.click("go-photos");
+
+    bench.tell(Event::Snapshot(Box::new(with_camera())));
+
+    assert!(bench.shows("The device is not connected"));
+    assert_eq!(bench.rt.state.route, Route::Photos);
 }
 
 #[test]
@@ -990,6 +1023,25 @@ fn a_folder_the_phone_does_not_have_is_no_exception() {
     bench.click("confirm");
     assert!(!bench.has("dialog"));
     assert_eq!(bench.waiting_requests(), []);
+}
+
+#[test]
+fn folders_with_unreadable_names_are_told_apart() {
+    let mut bench = listed();
+    bench.tell(Event::Import(Some(phone(Stage::Ready))));
+    bench.click("folders-open");
+    let names = [b"bad\xfe", b"bad\xff"].map(|name| PathBuf::from(OsStr::from_bytes(name)));
+    assert_eq!(order(&mut bench), Request::Folders(PathBuf::new()));
+    bench.answer(Ok(Response::Folders(names.to_vec())));
+
+    bench.click(r"folder-bad\xff");
+    bench.click("confirm");
+
+    let Request::Scan(chosen) = order(&mut bench) else {
+        panic!("the choice was not sent");
+    };
+    let [other, chosen_one] = names;
+    assert!(chosen.includes(&chosen_one) && !chosen.includes(&other));
 }
 
 #[test]
