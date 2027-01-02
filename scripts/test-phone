@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+export CARGO_TARGET_DIR=$PWD/target
 if [[ -z $(PATH=$PATH:/usr/sbin:/sbin command -v usbmuxd) ]]; then
     echo "usbmuxd is not installed. Android phones work without it, iPhones do not."
 fi
