@@ -40,6 +40,8 @@ pub(crate) enum Error {
     Io(#[from] io::Error),
     #[error("this folder is already part of the library \"{0}\"")]
     Overlaps(String),
+    #[error("Blikk keeps its own files in this folder, choose another one")]
+    OwnFolder,
     #[error("give it a name first")]
     NoName,
     #[error("this photo is gone")]
@@ -279,7 +281,13 @@ impl Hub {
 
     fn add_library(hub: &Arc<Self>, name: &str, folder: &Path) -> Result<LibraryId, Error> {
         let name = named(name)?;
-        let place = volumes::place_of(folder)?;
+        let folder = folder.canonicalize()?;
+        for own in [&hub.paths.data, &hub.paths.cache, &hub.paths.runtime] {
+            if folder.starts_with(own.canonicalize()?) {
+                return Err(Error::OwnFolder);
+            }
+        }
+        let place = volumes::place_of(&folder)?;
         let stored = {
             let mut state = hub.state();
             if let Some(other) = state

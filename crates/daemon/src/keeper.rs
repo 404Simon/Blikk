@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -8,7 +10,7 @@ use blikk_library::reconcile::reconcile;
 use blikk_library::scan::{is_hidden, scan};
 use blikk_library::scope::Scopes;
 use blikk_library::store::{Job, StoredLibrary, version};
-use crossbeam_channel::{Receiver, Sender, select, tick, unbounded};
+use crossbeam_channel::{Receiver, Sender, after, never, select, tick, unbounded};
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::hub::{Error, Hub};
@@ -18,7 +20,9 @@ use crate::worker::{Outcome, Task};
 const QUIET: Duration = Duration::from_millis(150);
 const LONGEST_BURST: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(2);
+const UNWATCHED: Duration = Duration::from_mins(5);
 const TASKS_PER_WORKER: usize = 8;
+const UNMOUNT: &str = "unmount";
 const NANOSECONDS: i64 = 1_000_000_000;
 
 #[derive(Debug)]
@@ -26,6 +30,7 @@ pub(crate) enum Signal {
     Touched(Vec<PathBuf>),
     Overflowed,
     MountsChanged,
+    Unmounted,
     Stop,
 }
 
@@ -50,6 +55,13 @@ pub(crate) fn start(hub: Arc<Hub>, library: StoredLibrary) -> Sender<Signal> {
     sender
 }
 
+struct Visit {
+    root: PathBuf,
+    device: u64,
+    watcher: Option<RecommendedWatcher>,
+    has_had_files: Cell<bool>,
+}
+
 struct Keeper {
     hub: Arc<Hub>,
     library: StoredLibrary,
@@ -61,7 +73,7 @@ impl Keeper {
     fn run(&self) {
         loop {
             let next = match volumes::resolve(&self.library.place) {
-                Some(root) => self.follow(&root),
+                Some(root) => self.visit(root),
                 None => self.wait_for_drive(),
             };
             match next {
@@ -79,7 +91,7 @@ impl Keeper {
             select! {
                 recv(self.signals) -> signal => match signal {
                     Ok(Signal::MountsChanged) => return Next::Reopen,
-                    Ok(Signal::Touched(_) | Signal::Overflowed) => {}
+                    Ok(Signal::Touched(_) | Signal::Overflowed | Signal::Unmounted) => {}
                     Ok(Signal::Stop) | Err(_) => return Next::Stop,
                 },
                 recv(retry) -> _ => {
@@ -91,38 +103,61 @@ impl Keeper {
         }
     }
 
-    fn follow(&self, root: &Path) -> Next {
-        let _watcher = self.watch(root).inspect_err(|error| {
-            tracing::warn!("changes in {} go unnoticed: {error}", root.display());
+    fn visit(&self, root: PathBuf) -> Next {
+        let Some(device) = device(&root) else {
+            return self.wait_for_drive();
+        };
+        let watcher = self.watch(&root).inspect_err(|error| {
+            tracing::warn!(
+                "changes in {} are only noticed every few minutes: {error}",
+                root.display()
+            );
         });
+        self.follow(&Visit {
+            root,
+            device,
+            watcher: watcher.ok(),
+            has_had_files: Cell::new(false),
+        })
+    }
+
+    fn follow(&self, visit: &Visit) -> Next {
         self.hub.set_presence(self.library.id, Presence::Online);
         if let Err(error) = self.hub.redraw_lost(self.library.id) {
             tracing::error!("could not check the thumbnails: {error}");
         }
         let mut scopes = Scopes::everything();
         loop {
-            if !self.is_connected(root) {
+            if !self.is_connected(visit) {
                 return Next::Reopen;
             }
-            if let Err(error) = self.update(root, &scopes) {
+            if let Err(error) = self.update(visit, &scopes) {
                 tracing::error!("could not update {}: {error}", self.library.name);
             }
-            match self.work(root) {
+            match self.work(visit) {
                 Next::Update(touched) => scopes = touched,
                 next @ (Next::Reopen | Next::Stop) => return next,
             }
         }
     }
 
-    fn is_connected(&self, root: &Path) -> bool {
-        volumes::resolve(&self.library.place).is_some_and(|now| now == root)
+    fn is_connected(&self, visit: &Visit) -> bool {
+        volumes::resolve(&self.library.place)
+            .is_some_and(|now| now == visit.root && device(&now) == Some(visit.device))
     }
 
     fn watch(&self, root: &Path) -> notify::Result<RecommendedWatcher> {
         let sender = self.sender.clone();
+        let folder = root.to_owned();
         let handler = move |event: notify::Result<Event>| {
             let signal = match event {
                 Ok(event) if event.need_rescan() => Signal::Overflowed,
+                Ok(event) if event.info() == Some(UNMOUNT) => {
+                    if !event.paths.contains(&folder) {
+                        return;
+                    }
+                    Signal::Unmounted
+                }
                 Ok(event) => Signal::Touched(event.paths),
                 Err(_) => Signal::Overflowed,
             };
@@ -137,9 +172,9 @@ impl Keeper {
     }
 
     #[tracing::instrument(level = "debug", skip_all, fields(library = self.library.name))]
-    fn update(&self, root: &Path, scopes: &Scopes) -> Result<(), Error> {
+    fn update(&self, visit: &Visit, scopes: &Scopes) -> Result<(), Error> {
         let mut known = self.hub.known(self.library.id, scopes)?;
-        let scan = scan(root, scopes)?;
+        let scan = scan(&visit.root, scopes)?;
         known.retain(|known| {
             !scan
                 .unreadable
@@ -147,10 +182,14 @@ impl Keeper {
                 .any(|folder| known.path.starts_with(folder))
         });
         let looks_unmounted = matches!(self.library.place, Place::Folder(_))
+            && !visit.has_had_files.get()
             && scan.found.is_empty()
-            && is_empty(root);
-        if !known.is_empty() && (looks_unmounted || !self.is_connected(root)) {
+            && is_empty(&visit.root);
+        if !known.is_empty() && (looks_unmounted || !self.is_connected(visit)) {
             return Ok(());
+        }
+        if !scan.found.is_empty() {
+            visit.has_had_files.set(true);
         }
         let plan = reconcile(known, scan.found);
         if !plan.is_empty() {
@@ -159,16 +198,16 @@ impl Keeper {
         Ok(())
     }
 
-    fn work(&self, root: &Path) -> Next {
+    fn work(&self, visit: &Visit) -> Next {
         let total = self.unfinished();
         let mut touched = Scopes::default();
         while let Ok(signal) = self.signals.try_recv() {
-            if let Some(next) = self.receive(root, signal, &mut touched) {
+            if let Some(next) = self.receive(visit, signal, &mut touched) {
                 return next;
             }
         }
         while touched.is_empty() {
-            match self.advance(root) {
+            match self.advance(visit) {
                 Ok(true) => self.report(total),
                 Ok(false) => break,
                 Err(error) => {
@@ -176,11 +215,11 @@ impl Keeper {
                     break;
                 }
             }
-            if !self.is_connected(root) {
+            if !self.is_connected(visit) {
                 return Next::Reopen;
             }
             while let Ok(signal) = self.signals.try_recv() {
-                if let Some(next) = self.receive(root, signal, &mut touched) {
+                if let Some(next) = self.receive(visit, signal, &mut touched) {
                     return next;
                 }
             }
@@ -188,15 +227,23 @@ impl Keeper {
         if touched.is_empty() {
             self.hub.set_progress(self.library.id, None);
         }
-        self.settle(root, touched)
+        self.settle(visit, touched)
     }
 
-    fn settle(&self, root: &Path, mut touched: Scopes) -> Next {
+    fn settle(&self, visit: &Visit, mut touched: Scopes) -> Next {
+        let is_time = visit
+            .watcher
+            .as_ref()
+            .map_or_else(|| after(UNWATCHED), |_| never());
         while touched.is_empty() {
-            let Ok(signal) = self.signals.recv() else {
+            let signal = select! {
+                recv(self.signals) -> signal => signal,
+                recv(is_time) -> _ => return Next::Reopen,
+            };
+            let Ok(signal) = signal else {
                 return Next::Stop;
             };
-            if let Some(next) = self.receive(root, signal, &mut touched) {
+            if let Some(next) = self.receive(visit, signal, &mut touched) {
                 return next;
             }
         }
@@ -205,18 +252,18 @@ impl Keeper {
             let Ok(signal) = self.signals.recv_timeout(QUIET) else {
                 break;
             };
-            if let Some(next) = self.receive(root, signal, &mut touched) {
+            if let Some(next) = self.receive(visit, signal, &mut touched) {
                 return next;
             }
         }
         Next::Update(touched)
     }
 
-    fn receive(&self, root: &Path, signal: Signal, touched: &mut Scopes) -> Option<Next> {
+    fn receive(&self, visit: &Visit, signal: Signal, touched: &mut Scopes) -> Option<Next> {
         match signal {
             Signal::Touched(paths) => {
                 for path in paths {
-                    if let Ok(path) = path.strip_prefix(root)
+                    if let Ok(path) = path.strip_prefix(&visit.root)
                         && !path.iter().any(is_hidden)
                     {
                         touched.add(path.to_owned());
@@ -228,7 +275,8 @@ impl Keeper {
                 *touched = Scopes::everything();
                 None
             }
-            Signal::MountsChanged => (!self.is_connected(root)).then_some(Next::Reopen),
+            Signal::MountsChanged => (!self.is_connected(visit)).then_some(Next::Reopen),
+            Signal::Unmounted => Some(Next::Reopen),
             Signal::Stop => Some(Next::Stop),
         }
     }
@@ -249,26 +297,28 @@ impl Keeper {
         self.hub.set_progress(self.library.id, Some(progress));
     }
 
-    fn advance(&self, root: &Path) -> Result<bool, Error> {
+    fn advance(&self, visit: &Visit) -> Result<bool, Error> {
         let limit = u32::try_from(self.hub.pool.size() * TASKS_PER_WORKER).unwrap_or(u32::MAX);
         let to_inspect = self.hub.to_inspect(self.library.id, limit)?;
         if !to_inspect.is_empty() {
-            self.inspect(root, to_inspect)?;
+            self.inspect(visit, to_inspect)?;
             return Ok(true);
         }
         let to_draw = self.hub.to_draw(self.library.id, limit)?;
         if to_draw.is_empty() {
             return Ok(false);
         }
-        self.draw(root, to_draw)?;
+        self.draw(visit, to_draw)?;
         Ok(true)
     }
 
     #[tracing::instrument(level = "debug", skip_all, fields(files = jobs.len()))]
-    fn inspect(&self, root: &Path, jobs: Vec<Job>) -> Result<(), Error> {
-        let tasks = jobs.iter().map(|job| Task::Inspect(root.join(&job.path)));
+    fn inspect(&self, visit: &Visit, jobs: Vec<Job>) -> Result<(), Error> {
+        let tasks = jobs
+            .iter()
+            .map(|job| Task::Inspect(visit.root.join(&job.path)));
         let outcomes = self.hub.pool.run_all(tasks);
-        if !self.is_connected(root) {
+        if !self.is_connected(visit) {
             return Ok(());
         }
         let results: Vec<_> = jobs
@@ -292,13 +342,13 @@ impl Keeper {
     }
 
     #[tracing::instrument(level = "debug", skip_all, fields(files = jobs.len()))]
-    fn draw(&self, root: &Path, jobs: Vec<Job>) -> Result<(), Error> {
+    fn draw(&self, visit: &Visit, jobs: Vec<Job>) -> Result<(), Error> {
         let tasks = jobs.iter().map(|job| Task::Draw {
-            file: root.join(&job.path),
+            file: visit.root.join(&job.path),
             target: self.hub.paths.thumbnail(job.id, version(&job.stamp)),
         });
         let outcomes = self.hub.pool.run_all(tasks);
-        if !self.is_connected(root) {
+        if !self.is_connected(visit) {
             return Ok(());
         }
         let results: Vec<_> = jobs
@@ -313,6 +363,10 @@ impl Keeper {
             .collect();
         self.hub.drawn(&results)
     }
+}
+
+fn device(folder: &Path) -> Option<u64> {
+    folder.metadata().ok().map(|metadata| metadata.dev())
 }
 
 pub(crate) fn is_empty(folder: &Path) -> bool {

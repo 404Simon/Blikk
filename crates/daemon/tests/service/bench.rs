@@ -140,9 +140,8 @@ impl View {
 
     pub(crate) fn wait_for_presence(&mut self, presence: Presence) {
         self.wait_until("connecting or disconnecting", |view| {
-            view.libraries
-                .iter()
-                .all(|library| library.presence == presence)
+            let mut libraries = view.libraries.iter();
+            !view.libraries.is_empty() && libraries.all(|library| library.presence == presence)
         });
     }
 
@@ -267,7 +266,7 @@ impl Bench {
         self.home.path().join("bus")
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn kill(&mut self) {
         if let Some(mut service) = self.service.take() {
             service.kill().unwrap();
             service.wait().unwrap();
@@ -275,7 +274,11 @@ impl Bench {
     }
 
     pub(crate) fn kill_and_restart(&mut self) {
-        self.stop();
+        self.kill();
+        self.restart();
+    }
+
+    pub(crate) fn restart(&mut self) {
         self.service = Some(self.spawn());
     }
 
@@ -348,6 +351,6 @@ pub(crate) fn wait_until(what: &str, is_done: impl Fn() -> bool) {
 
 impl Drop for Bench {
     fn drop(&mut self) {
-        self.stop();
+        self.kill();
     }
 }

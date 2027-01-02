@@ -53,7 +53,6 @@ pub(crate) fn resolve(place: &Place) -> Option<PathBuf> {
 }
 
 pub(crate) fn place_of(folder: &Path) -> io::Result<Place> {
-    let folder = folder.canonicalize()?;
     let home = env::var_os("HOME").map_or_default(PathBuf::from);
     let mount = mounts()?
         .into_iter()
@@ -66,7 +65,7 @@ pub(crate) fn place_of(folder: &Path) -> io::Result<Place> {
             folder: folder.strip_prefix(&mount.point).ok()?.to_owned(),
         })
     });
-    Ok(drive.unwrap_or(Place::Folder(folder)))
+    Ok(drive.unwrap_or_else(|| Place::Folder(folder.to_owned())))
 }
 
 fn mounts() -> io::Result<Vec<Mount>> {
@@ -138,10 +137,8 @@ mod tests {
     #[test]
     fn a_folder_in_the_home_folder_is_not_on_a_drive() {
         let home = PathBuf::from(env::var_os("HOME").unwrap());
+        let home = home.canonicalize().unwrap();
 
-        assert_eq!(
-            place_of(&home).unwrap(),
-            Place::Folder(home.canonicalize().unwrap())
-        );
+        assert_eq!(place_of(&home).unwrap(), Place::Folder(home));
     }
 }

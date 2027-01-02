@@ -167,6 +167,58 @@ fn a_library_that_disappears_keeps_its_items_and_comes_back() {
 }
 
 #[test]
+fn the_last_photo_can_be_deleted() {
+    let bench = Bench::start();
+    let photo = bench.photo("a.jpg", 1);
+    let mut view = bench.view();
+    bench.add_library(&view);
+    view.wait_for_thumbnails(1);
+
+    fs::remove_file(photo).unwrap();
+    view.wait_until("losing the photo", |view| view.items().is_empty());
+}
+
+#[test]
+fn photos_that_were_away_during_a_restart_come_back() {
+    let mut bench = Bench::start();
+    let photo = bench.photo("a.jpg", 1);
+    let mut view = bench.view();
+    bench.add_library(&view);
+    view.wait_for_thumbnails(1);
+    let id = view.items()[0].id;
+
+    bench.kill();
+    let away = bench.beside("a.jpg");
+    fs::rename(&photo, &away).unwrap();
+    bench.restart();
+    let mut view = bench.view();
+    view.wait_until("knowing the photo", |view| {
+        view.items().len() == 1 && view.libraries[0].presence == Presence::Online
+    });
+    assert!(view.ask(Request::Open(id)).is_err());
+
+    fs::rename(&away, &photo).unwrap();
+    wait_until("opening the photo", || view.ask(Request::Open(id)).is_ok());
+}
+
+#[test]
+fn blikk_does_not_take_its_own_files_for_photos() {
+    let bench = Bench::start();
+    let view = bench.view();
+    for folder in [bench.paths.cache.clone(), bench.paths.data.join("inner")] {
+        fs::create_dir_all(&folder).unwrap();
+        let request = Request::AddLibrary {
+            name: "Cache".to_owned(),
+            folder,
+        };
+        assert_eq!(
+            view.ask(request).unwrap_err(),
+            "Blikk keeps its own files in this folder, choose another one"
+        );
+    }
+}
+
+#[test]
 fn a_broken_file_does_not_stop_the_others() {
     let bench = Bench::start();
     fs::write(bench.pictures().join("broken.jpg"), "not a photo").unwrap();
