@@ -450,7 +450,7 @@ fn tools(s: &State, p: &Palette, source: &Source, missing: usize) -> El {
         .count(|state| matches!(state, ShotState::Known | ShotState::Copied));
     let has_known = s.importing.has_known;
     let all = (missing > 0).then(|| {
-        let label = say!("import.all", count = number(missing));
+        let label = say_count!("import.all", missing);
         button(p, "import-all", &label, Look::Primary).on_press(|s: &mut State, tx: &mut Tx| {
             s.select_missing_shots();
             import_dialog::open(s, tx);

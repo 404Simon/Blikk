@@ -738,7 +738,7 @@ fn files_that_are_left_out_are_named_even_after_copying() {
     for line in [
         "1,204 only in iCloud, open them on the phone to download them",
         "Could not read lost+found and 1 more",
-        "Files not shown: 1,200 CRW, 3 XML, 2 CTG, 1 unnamed, 1 more",
+        "Files not shown: 1,200 CRW, 3 XML, 2 CTG, 1 without an extension, 1 more",
     ] {
         assert!(bench.shows(line), "{line}");
     }

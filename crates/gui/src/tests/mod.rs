@@ -227,11 +227,11 @@ fn an_unplugged_drive_hides_its_photos_and_asks_for_it() {
     assert!(!bench.has("viewer"));
     assert!(!bench.has("photo-8"));
     assert!(bench.has("photo-2"));
-    assert!(bench.shows("Plug in “Library 2” to see 3 items more"));
+    assert!(bench.shows("Plug in “Library 2” to see 3 more items"));
 
     bench.click("go-albums");
     bench.click("album-1");
-    assert!(bench.shows("Plug in “Library 2” to see 1 item more"));
+    assert!(bench.shows("Plug in “Library 2” to see 1 more item"));
 }
 
 #[test]
