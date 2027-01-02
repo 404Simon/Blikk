@@ -21,6 +21,7 @@ const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
 const FILESYSTEM: &str = "org.freedesktop.UDisks2.Filesystem";
 const QUIET: Duration = Duration::from_millis(200);
 const RETRY: Duration = Duration::from_secs(5);
+const MOUNT_AGAIN: Duration = Duration::from_secs(60);
 const DESKTOP_MOUNTS_WITHIN: Duration = Duration::from_secs(4);
 
 #[proxy(
@@ -143,7 +144,10 @@ fn follow(hub: &Hub, drives: &Drives) -> Result<Infallible, Box<dyn std::error::
         for filesystem in patience.overdue(now, &present, &known) {
             match drives.mount(&filesystem.object, false) {
                 Ok(folder) => tracing::info!("mounted {} at {}", filesystem.name, folder.display()),
-                Err(error) => tracing::warn!("could not mount {}: {error}", filesystem.name),
+                Err(error) => {
+                    tracing::warn!("could not mount {}: {error}", filesystem.name);
+                    patience.try_again(&filesystem.object, now + MOUNT_AGAIN);
+                }
             }
         }
         let change = match patience.deadline() {
@@ -198,6 +202,11 @@ impl Patience {
             }
         }
         overdue
+    }
+
+    fn try_again(&mut self, object: &OwnedObjectPath, at: Instant) {
+        self.settled.remove(object);
+        self.waiting.insert(object.clone(), at);
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -308,6 +317,22 @@ mod tests {
         );
         assert_eq!(overdue(&mut patience, late(start), &present, &known), "");
         assert_eq!(patience.deadline(), None);
+    }
+
+    #[test]
+    fn a_drive_that_could_not_be_mounted_is_tried_again() {
+        let (mut patience, start) = (Patience::default(), Instant::now());
+        let present = [filesystem("known", None)];
+        let known = HashSet::from(["known".to_owned()]);
+        overdue(&mut patience, start, &present, &known);
+        let tried = late(start);
+        assert_eq!(overdue(&mut patience, tried, &present, &known), "known");
+
+        let again = tried + MOUNT_AGAIN;
+        patience.try_again(&present[0].object, again);
+        assert_eq!(overdue(&mut patience, tried, &present, &known), "");
+        assert_eq!(patience.deadline(), Some(again));
+        assert_eq!(overdue(&mut patience, again, &present, &known), "known");
     }
 
     #[test]
