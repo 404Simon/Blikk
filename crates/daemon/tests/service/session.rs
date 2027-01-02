@@ -257,7 +257,7 @@ impl<'a> Session<'a> {
             .collect();
         self.view.wait_until("drawing the copies", |view| {
             let is_drawn = |thumbnail| thumbnail != Thumbnail::Pending;
-            view.items().len() == copies.len()
+            view.items().len() >= copies.len()
                 && view.items().iter().all(|item| is_drawn(item.thumbnail))
                 && view
                     .libraries
@@ -265,6 +265,7 @@ impl<'a> Session<'a> {
                     .all(|library| library.progress.is_none())
         });
         let items = self.view.items();
+        assert_eq!(items.len(), copies.len(), "some live photos are split");
         let failed: Vec<_> = items
             .iter()
             .filter(|item| !matches!(item.thumbnail, Thumbnail::Ready { .. }))
