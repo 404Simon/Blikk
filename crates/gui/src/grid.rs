@@ -37,6 +37,10 @@ pub(crate) trait Tiled: Sized + 'static {
     fn select(s: &mut State, act: impl FnOnce(&mut Selection<Self::Id>, &[Self]));
     fn draw(&self, s: &State, p: &Palette, tile: Tile, height: f32) -> El;
 
+    fn can_be_selected(&self) -> bool {
+        true
+    }
+
     fn key(id: Self::Id) -> String {
         format!("{}{}", Self::KEY, Self::number(id))
     }

@@ -253,8 +253,10 @@ fn start(s: &mut State, _: &mut Tx) {
             return;
         };
         s.toast(words(&error), tx);
-        let can_try_again = s.route == Route::Import && s.importing.listing == listing;
-        if can_try_again && s.dialog.is_none() {
+        let importing = &s.importing;
+        let is_still_wanted = importing.listing == listing
+            && importing.selection.in_order(&importing.shown) == form.shots;
+        if s.route == Route::Import && is_still_wanted && s.dialog.is_none() {
             s.dialog = Some(Dialog::Import(form));
             tx.focus_when_shown("confirm", false);
         }

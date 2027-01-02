@@ -194,6 +194,7 @@ impl State {
                 s.toast(words(&error), tx);
             }
             s.leave_closed_import(tx);
+            s.follow_heading(tx);
         });
     }
 
@@ -206,6 +207,10 @@ impl State {
     pub(crate) fn set_import(&mut self, import: Option<Import>, tx: &mut Tx) {
         let before = self.importing.import.take().map(|import| import.stage);
         self.importing.import.clone_from(&import);
+        if import.as_ref().map(|import| &import.stage) != Some(&Stage::Ready) {
+            self.dialog
+                .take_if(|dialog| matches!(dialog, Dialog::ChooseLibrary));
+        }
         let is_in_sight = self.route == Route::Import && !self.importing.is_closed();
         if let Some(import) = import
             && !is_in_sight
@@ -263,13 +268,8 @@ impl State {
         let Importing {
             selection, shots, ..
         } = &mut self.importing;
-        let missing: Vec<_> = shots
-            .iter()
-            .filter(|shot| shot.state.can_be_copied())
-            .cloned()
-            .collect();
         selection.clear();
-        selection.toggle_all(&missing);
+        selection.toggle_all(shots);
     }
 
     pub(crate) fn preview(&self, shot: ShotId, height: f32) -> Picture {

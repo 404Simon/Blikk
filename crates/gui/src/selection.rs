@@ -31,7 +31,8 @@ impl<Id: Copy + Eq + Hash + 'static> Selection<Id> {
     }
 
     pub(crate) fn has_all(&self, items: &[impl Tiled<Id = Id>]) -> bool {
-        !items.is_empty() && items.iter().all(|item| self.contains(item.id()))
+        let mut items = selectable(items).peekable();
+        items.peek().is_some() && items.all(|item| self.contains(item))
     }
 
     pub(crate) fn clear(&mut self) {
@@ -48,11 +49,9 @@ impl<Id: Copy + Eq + Hash + 'static> Selection<Id> {
 
     pub(crate) fn toggle_all(&mut self, items: &[impl Tiled<Id = Id>]) {
         if self.has_all(items) {
-            for item in items {
-                self.items.remove(&item.id());
-            }
+            self.drop_all(selectable(items));
         } else {
-            self.items.extend(items.iter().map(Tiled::id));
+            self.items.extend(selectable(items));
         }
         self.anchor = None;
     }
@@ -95,4 +94,9 @@ impl<Id: Copy + Eq + Hash + 'static> Selection<Id> {
             .filter(|item| self.contains(*item))
             .collect()
     }
+}
+
+fn selectable<T: Tiled>(items: &[T]) -> impl Iterator<Item = T::Id> {
+    let items = items.iter().filter(|item| item.can_be_selected());
+    items.map(Tiled::id)
 }

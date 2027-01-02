@@ -67,6 +67,10 @@ impl Tiled for Shot {
         s.importing.selection.drop_all(fixed.map(|shot| shot.id));
     }
 
+    fn can_be_selected(&self) -> bool {
+        self.state.can_be_copied()
+    }
+
     fn draw(&self, s: &State, p: &Palette, tile: Tile, height: f32) -> El {
         let id = self.id;
         let is_selected = s.importing.selection.contains(id);

@@ -805,3 +805,88 @@ fn previews_are_asked_for_a_few_at_once() {
     bench.answer(Err(Problem::Unreadable));
     assert_eq!(bench.waiting_requests().len(), 1);
 }
+
+#[test]
+fn a_day_with_imported_photos_is_selected_and_cleared() {
+    let mut bench = listed();
+    bench.click("toggle-known");
+    bench.click("select-day-1");
+    assert_eq!(
+        bench.rt.state.importing.selection.len(),
+        missing().len() - 1
+    );
+    bench.click("select-day-1");
+    assert!(bench.rt.state.importing.selection.is_empty());
+}
+
+#[test]
+fn a_device_that_is_already_connected_is_offered() {
+    let mut bench = Bench::new(USUAL, with_camera());
+    bench.click("go-connect");
+    bench.click("connected-0");
+    assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
+}
+
+#[test]
+fn a_device_that_arrives_while_the_service_restarts_is_opened() {
+    let mut bench = Bench::new(USUAL, snapshot(photos(3, 3)));
+    bench.click("go-connect");
+    bench.tell(Event::Snapshot(Box::new(with_camera())));
+    assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
+    assert_eq!(bench.rt.state.route, Route::Import);
+}
+
+#[test]
+fn a_failed_import_closes_the_choice_of_its_library() {
+    let mut snapshot = with_camera();
+    snapshot.libraries.push(library(2, Presence::Online));
+    let mut bench = Bench::new(USUAL, snapshot);
+    bench.click("go-source-0");
+    bench.tell(Event::Import(Some(import(Stage::Connecting))));
+    bench.answer(Ok(Response::Done));
+    bench.tell(Event::Shots(shots()));
+    bench.tell(Event::Import(Some(import(Stage::Ready))));
+    bench.click("choose-library");
+    assert!(bench.has("library-choices"));
+
+    bench.tell(Event::Import(Some(import(Stage::Failed(
+        Problem::Disconnected,
+    )))));
+    assert!(!bench.has("library-choices"));
+}
+
+#[test]
+fn a_refused_import_is_not_offered_for_another_selection() {
+    let mut bench = listed();
+    bench.click("check-0");
+    bench.click("import-selected");
+    bench.click("confirm");
+    copy_of(&mut bench);
+    bench.click("check-0");
+    bench.click("check-2");
+    bench.answer(Err(Problem::Full));
+
+    assert!(!bench.has("import-form"));
+    assert_eq!(bench.rt.state.importing.selection.len(), 1);
+}
+
+#[test]
+fn a_listing_that_is_faster_than_the_answer_scrolls_to_its_end() {
+    let end = |is_late: bool| {
+        let mut bench = Bench::new(USUAL, with_camera());
+        bench.click("go-source-0");
+        order(&mut bench);
+        bench.tell(Event::Import(Some(import(Stage::Connecting))));
+        if !is_late {
+            bench.answer(Ok(Response::Done));
+        }
+        let shots = (0..200).map(|id| shot(id, ShotState::New));
+        bench.tell(Event::Shots(shots.collect()));
+        bench.tell(Event::Import(Some(import(Stage::Ready))));
+        if is_late {
+            bench.answer(Ok(Response::Done));
+        }
+        bench.rt.state.scroll.point_at(1.0, 1.0).to_bits()
+    };
+    assert_eq!(end(true), end(false));
+}

@@ -138,12 +138,10 @@ impl State {
                 self.libraries = snapshot.libraries;
                 self.albums = snapshot.albums;
                 self.set_new_drives(snapshot.new_drives);
-                self.importing.sources = snapshot.sources;
                 self.importing.opening = None;
                 self.set_import(snapshot.import, tx);
                 self.set_shots(snapshot.shots, tx);
-                self.dialog
-                    .take_if(|dialog| matches!(dialog, Dialog::ChooseLibrary));
+                self.set_sources(snapshot.sources, tx);
                 self.is_loaded = true;
                 tx.instant();
             }
