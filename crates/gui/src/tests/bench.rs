@@ -1,13 +1,14 @@
 use std::fs;
 use std::io::BufReader;
+use std::iter;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use blikk_core::client::Client;
+use blikk_core::client::{Client, Listener};
 use blikk_core::frame;
 use blikk_core::item::{
     Album, AlbumId, Item, ItemId, Kind, Library, LibraryId, LocalTime, Place, Presence, Size,
@@ -31,10 +32,29 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const DAY: i64 = 86_400;
 pub(super) const START: i64 = 20_000 * DAY;
 
+const LAST: &str = "the bench waits for this one";
+
+struct Heard {
+    forward: Forward,
+    heard: Sender<()>,
+}
+
+impl Listener for Heard {
+    fn on_event(&mut self, event: Event) {
+        self.forward.on_event(event);
+        self.heard.send(()).unwrap();
+    }
+
+    fn on_lost(&mut self) {
+        self.forward.on_lost();
+    }
+}
+
 pub(super) struct Bench {
     pub(super) rt: Runtime<State>,
     service: UnixStream,
     requests: Receiver<Envelope>,
+    heard: Receiver<()>,
     answered: u64,
     folder: TempDir,
 }
@@ -123,12 +143,18 @@ impl Bench {
                 }
             }
         });
-        let client = Client::over(ours, Forward::new(handle, channel().0)).unwrap();
+        let (sender, heard) = channel();
+        let listener = Heard {
+            forward: Forward::new(handle, channel().0),
+            heard: sender,
+        };
+        let client = Client::over(ours, listener).unwrap();
         rt.state.link.connected(Arc::new(client));
         let mut bench = Self {
             rt,
             service,
             requests,
+            heard,
             answered: 0,
             folder,
         };
@@ -139,7 +165,7 @@ impl Bench {
 
     pub(super) fn tell(&mut self, event: Event) {
         frame::write(&mut self.service, &Frame::Event(event)).unwrap();
-        thread::sleep(Duration::from_millis(20));
+        self.heard.recv_timeout(TIMEOUT).unwrap();
         self.settle();
     }
 
@@ -150,8 +176,13 @@ impl Bench {
     }
 
     pub(super) fn waiting_requests(&mut self) -> Vec<Request> {
-        thread::sleep(Duration::from_millis(50));
-        let envelopes: Vec<_> = self.requests.try_iter().collect();
+        let last = Request::IgnoreDrive {
+            volume: LAST.to_owned(),
+        };
+        self.rt.state.link.send(last.clone(), |_, _, _| {});
+        let envelopes: Vec<_> = iter::from_fn(|| self.requests.recv_timeout(TIMEOUT).ok())
+            .take_while(|envelope| envelope.request != last)
+            .collect();
         if let Some(last) = envelopes.last() {
             self.answered = last.id;
         }
@@ -162,8 +193,8 @@ impl Bench {
     pub(super) fn answer(&mut self, answer: Result<Response, String>) {
         let id = self.answered;
         frame::write(&mut self.service, &Frame::Reply { id, answer }).unwrap();
-        thread::sleep(Duration::from_millis(20));
-        self.settle();
+        let drives = self.rt.state.new_drives.clone();
+        self.tell(Event::NewDrives(drives));
     }
 
     pub(super) fn video(&self) -> PathBuf {
