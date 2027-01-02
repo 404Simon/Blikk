@@ -150,11 +150,16 @@ fn save_name(s: &mut State, _: &mut Tx) {
         Naming::NewAlbum(items) => {
             s.selection.clear();
             let message = added_to(&name);
-            s.ask(Request::CreateAlbum { name, items }, |s, response, tx| {
-                if s.viewer.is_some() {
-                    s.toast(message, tx);
-                } else if let Response::AlbumCreated(album) = response {
+            let route = s.route;
+            let request = Request::CreateAlbum { name, items };
+            s.ask(request, move |s, response, tx| {
+                let has_moved_on = s.route != route || s.viewer.is_some() || s.dialog.is_some();
+                if let Response::AlbumCreated(album) = response
+                    && !has_moved_on
+                {
                     s.go_to(Route::Album(album), tx);
+                } else {
+                    s.toast(message, tx);
                 }
             });
         }

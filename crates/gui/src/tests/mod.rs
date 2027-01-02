@@ -185,6 +185,22 @@ fn selected_photos_become_an_album_in_the_order_they_are_shown() {
 }
 
 #[test]
+fn a_late_album_does_not_leave_the_page() {
+    let mut bench = usual(9, 3);
+    bench.click("check-5");
+    bench.click("add-to-album");
+    bench.click("choose-new");
+    bench.write("Lake");
+    bench.press(Key::Enter);
+    assert!(matches!(bench.request(), Request::CreateAlbum { .. }));
+    bench.click("go-settings");
+    bench.answer(Ok(Response::AlbumCreated(AlbumId(4))));
+
+    assert_eq!(bench.rt.state.route, Route::Settings);
+    assert!(bench.shows("Lake"));
+}
+
+#[test]
 fn a_day_is_selected_at_once() {
     let mut bench = usual(9, 3);
 
