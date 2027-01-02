@@ -10,7 +10,7 @@ use blikk_core::item::{AlbumId, LibraryId, LocalTime, Presence};
 use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Event, Request, Response, Snapshot};
 use blikk_core::scanned::Scanned;
-use rune::a11y::Toggled;
+use rune::a11y::{Role, Toggled};
 use rune::{FileDialogKind, Key, Mods};
 
 use super::bench::{Bench, START, Screen, USUAL, library, photos, snapshot};
@@ -350,6 +350,22 @@ fn an_import_the_service_forgot_out_of_sight_is_announced() {
 
     assert!(bench.shows("The device is not connected"));
     assert_eq!(bench.rt.state.route, Route::Photos);
+}
+
+#[test]
+fn every_wait_shows_that_it_goes_on() {
+    let mut bench = open_at(USUAL);
+    for (stage, share) in [
+        (Stage::Connecting, None),
+        (Stage::Listing { found: 3 }, None),
+        (Stage::Comparing { done: 1, total: 4 }, Some(0.25)),
+    ] {
+        bench.tell(Event::Import(Some(import(stage))));
+        let tree = bench.rt.accessibility_tree();
+        let mut nodes = tree.nodes.iter().map(|(_, node)| node);
+        let bar = nodes.find(|node| node.role() == Role::ProgressIndicator);
+        assert_eq!(bar.unwrap().numeric_value(), share);
+    }
 }
 
 #[test]

@@ -1,12 +1,16 @@
 use std::rc::Rc;
 
-use rune::{Align, Color, Cursor, El, TextEdit, Transition, Tx, col, el, row, text, text_input};
+use rune::{
+    Align, Color, Cursor, El, LoopSpec, TextEdit, Transition, Tx, col, el, row, text, text_input,
+};
 
 use crate::icons::Icon;
 use crate::state::State;
 use crate::texts::say;
 use crate::theme::{self, CONTROL, DIALOG_RADIUS, ICON, Palette, RADIUS};
 
+const BUSY_SHARE: f32 = 0.3;
+const BUSY_SECONDS: f64 = 1.2;
 const DIALOG_WIDTH: f32 = 360.0;
 pub(crate) const TICK: f32 = 18.0;
 
@@ -123,6 +127,33 @@ pub(crate) fn progress(p: &Palette, label: &str, share: f32) -> El {
         .clip_rounded(2.0)
         .fill(p.lifted)
         .child(el().h(4.0).w_frac(share).radius(2.0).fill(p.accent))
+}
+
+pub(crate) fn busy_bar(p: &Palette, label: &str) -> El {
+    el().role("progressbar")
+        .label(label)
+        .w_full()
+        .h(4.0)
+        .radius(2.0)
+        .clip_rounded(2.0)
+        .fill(p.lifted)
+        .child(
+            el().h(4.0)
+                .w_frac(BUSY_SHARE)
+                .radius(2.0)
+                .fill(p.accent)
+                .looping(
+                    LoopSpec::slide(BUSY_SECONDS, [-1.0, 0.0], [1.0 / BUSY_SHARE, 0.0])
+                        .essential(true),
+                ),
+        )
+}
+
+pub(crate) fn spinner(size: f32, color: Color) -> El {
+    Icon::Busy
+        .draw(size)
+        .color(color)
+        .looping(LoopSpec::rotation(BUSY_SECONDS).essential(true))
 }
 
 pub(crate) fn field(p: &Palette, edit: &TextEdit, key: &str, label: &str) -> El {

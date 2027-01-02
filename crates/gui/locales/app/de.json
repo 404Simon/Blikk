@@ -161,6 +161,7 @@
   "photos.none_note": "Neue Fotos erscheinen hier von selbst.",
   "photos.on_drive": "Diese Fotos sind auf einem Laufwerk",
   "photos.on_drive_note": "Sie erscheinen hier, sobald es angeschlossen ist.",
+  "photos.reading": "{{done}} von {{total}} gelesen",
   "photos.smaller": "Kleinere Fotos",
   "photos.timeline": "Zeitleiste",
   "photos.title": "Fotos",

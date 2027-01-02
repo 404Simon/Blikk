@@ -161,6 +161,7 @@
   "photos.none_note": "New photos show up here by themselves.",
   "photos.on_drive": "These photos are on a drive",
   "photos.on_drive_note": "They show up here when it is plugged in.",
+  "photos.reading": "Reading {{done}} of {{total}}",
   "photos.smaller": "Smaller photos",
   "photos.timeline": "Timeline",
   "photos.title": "Photos",

@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use blikk_core::item::LocalTime;
 use jiff::civil::Date;
-use rune::{Color, El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
+use rune::{Color, El, GrowthSpec, LoopSpec, ScrollSpec, Tx, col, el, row, text};
 
 use crate::days::{day_label, duration_label, moment_label, today};
 use crate::icons::Icon;
@@ -20,6 +20,7 @@ use crate::widgets::pressable;
 
 const CHECK: f32 = 20.0;
 const BADGE: f32 = 22.0;
+const PULSE_SECONDS: f64 = 1.4;
 pub(crate) const CHECK_KEY: &str = "check-";
 pub(crate) const DAY_KEY: &str = "select-day-";
 
@@ -212,7 +213,7 @@ pub(crate) fn face(p: &Palette, picture: Picture, is_selected: bool) -> El {
         .fill(p.raised);
     let face = match picture {
         Picture::Shown(image) => base.pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
-        Picture::Pending => base,
+        Picture::Pending => base.looping(LoopSpec::opacity(PULSE_SECONDS, 0.0, 0.45, 1.0)),
         Picture::Failed => base
             .center()
             .child(Icon::Unreadable.draw(theme::ICON).color(p.soft)),

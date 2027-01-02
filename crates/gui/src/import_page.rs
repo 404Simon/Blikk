@@ -23,7 +23,7 @@ use crate::shell::{MARGIN, Scene, photos_width};
 use crate::state::{Route, State};
 use crate::texts::{number, say, say_count};
 use crate::theme::{self, CONTROL, Palette, RADIUS, TILE_RADIUS};
-use crate::widgets::{Look, button, icon_button, pressable, progress};
+use crate::widgets::{Look, busy_bar, button, icon_button, pressable, progress};
 
 const TITLE: f32 = 60.0;
 const ROOMY: f32 = 560.0;
@@ -31,6 +31,7 @@ const TOOLS: f32 = 44.0;
 const NOTICE: f32 = 52.0;
 const NOTICE_GAP: f32 = 12.0;
 const NOTICE_LINE: f32 = 22.0;
+const BAR: f32 = 240.0;
 const KINDS_NAMED: usize = 4;
 
 impl Tiled for Shot {
@@ -324,6 +325,10 @@ fn nothing_left(s: &State, p: &Palette, source: &Source) -> El {
     }
 }
 
+fn bar(progress: El) -> El {
+    el().w(BAR).mt(14.0).child(progress)
+}
+
 fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
     let name = &source.name;
     let stage = s
@@ -333,12 +338,11 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
         .filter(|_| s.importing.opening.is_none())
         .map_or(&Stage::Connecting, |import| &import.stage);
     match stage {
-        Stage::Connecting | Stage::Ready | Stage::Closed => message(
-            p,
-            icon_of(source),
-            &say!("import.connecting", device = name),
-            say!("import.moment"),
-        ),
+        Stage::Connecting | Stage::Ready | Stage::Closed => {
+            let title = say!("import.connecting", device = name);
+            message(p, icon_of(source), &title, say!("import.moment"))
+                .child(bar(busy_bar(p, &title)))
+        }
         Stage::Locked => message(
             p,
             icon_of(source),
@@ -363,26 +367,28 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
                 }
             },
         ),
-        Stage::Listing { found } => message(
-            p,
-            icon_of(source),
-            &say!("import.listing", device = name),
-            &if *found > 0 {
+        Stage::Listing { found } => {
+            let title = say!("import.listing", device = name);
+            let note = if *found > 0 {
                 say!("import.found", count = number(*found))
             } else {
                 say!("import.moment").to_owned()
-            },
-        ),
-        Stage::Comparing { done, total } => message(
-            p,
-            icon_of(source),
-            say!("import.comparing"),
-            &say!(
+            };
+            message(p, icon_of(source), &title, &note).child(bar(busy_bar(p, &title)))
+        }
+        Stage::Comparing { done, total } => {
+            let title = say!("import.comparing");
+            let note = say!(
                 "import.compared",
                 done = number(*done),
                 total = number(*total)
-            ),
-        ),
+            );
+            message(p, icon_of(source), title, &note).child(bar(progress(
+                p,
+                title,
+                share(*done, *total),
+            )))
+        }
         Stage::Failed(problem) => {
             let again = source.clone();
             let mut sources = s.importing.sources.iter();

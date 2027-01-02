@@ -27,6 +27,7 @@ icons! {
     Album => LuLibrary,
     AlbumAdd => LuFolderPlus,
     Back => LuArrowLeft,
+    Busy => LuLoaderCircle,
     Check => LuCheck,
     ChevronDown => LuChevronDown,
     ChevronLeft => LuChevronLeft,

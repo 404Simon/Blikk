@@ -1,4 +1,4 @@
-use blikk_core::item::{Item, ItemId, Kind, LocalTime};
+use blikk_core::item::{Item, ItemId, Kind, Library, LocalTime};
 use rune::{Color, El, Transition, Tx, col, el, row, text};
 
 use crate::days::moment_label;
@@ -12,7 +12,7 @@ use crate::shell::{MARGIN, Scene, photos_width};
 use crate::state::{Route, State};
 use crate::texts::{number, say, say_count};
 use crate::theme::{self, CONTROL, Palette, RADIUS, SMALL_ICON, TILE_RADIUS};
-use crate::widgets::{Look, button, enabled, icon_button, pressable};
+use crate::widgets::{Look, button, enabled, icon_button, pressable, spinner};
 use crate::{albums, dialogs};
 
 const NARROWEST: f32 = 0.5;
@@ -194,12 +194,52 @@ fn heading(s: &State, p: &Palette, width: f32) -> El {
                             text(say_count!("items", s.shown.len()))
                                 .font(theme::tabular(theme::BODY))
                                 .color(p.soft),
-                        ),
+                        )
+                        .children(reading(s, p)),
                 )
                 .children(album.into_iter().flatten())
                 .children(sizes(s, p)),
         )
         .children(notices)
+}
+
+fn reading(s: &State, p: &Palette) -> Option<El> {
+    let is_shown = |library: &&Library| match s.route {
+        Route::Library(shown) => shown == library.id,
+        Route::Photos
+        | Route::Album(_)
+        | Route::Albums
+        | Route::Connect
+        | Route::Import
+        | Route::Settings => true,
+    };
+    let (done, total) = s
+        .libraries
+        .iter()
+        .filter(is_shown)
+        .filter_map(|library| library.progress)
+        .fold((0, 0), |(done, total), progress| {
+            (done + progress.done, total + progress.total)
+        });
+    (total > 0).then(|| {
+        row()
+            .role("status")
+            .shrink()
+            .min_w(0.0)
+            .gap(6.0)
+            .items_center()
+            .child(spinner(14.0, p.accent_text))
+            .child(
+                text(say!(
+                    "photos.reading",
+                    done = number(done),
+                    total = number(total)
+                ))
+                .font(theme::tabular(theme::BODY))
+                .color(p.soft)
+                .truncate(),
+            )
+    })
 }
 
 fn empty(s: &State, p: &Palette, width: f32, height: f32) -> El {
@@ -220,7 +260,14 @@ fn empty(s: &State, p: &Palette, width: f32, height: f32) -> El {
         .center()
         .gap(6.0)
         .inert()
-        .child(Icon::Photos.draw(40.0).color(p.soft).mb(10.0))
+        .child(
+            if is_importing {
+                spinner(40.0, p.soft)
+            } else {
+                Icon::Photos.draw(40.0).color(p.soft)
+            }
+            .mb(10.0),
+        )
         .child(text(title).font(theme::HEADING).color(p.ink))
         .child(text(note).font(theme::BODY).color(p.soft))
 }
