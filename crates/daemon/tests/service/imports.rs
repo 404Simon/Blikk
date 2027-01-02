@@ -450,7 +450,10 @@ fn an_unplugged_card_ends_the_import_and_keeps_the_choices() {
     desk.view.wait_until("losing the card", |view| {
         stage(view) == Some(&Stage::Failed("CANON was disconnected".to_owned()))
     });
-    assert!(desk.copy(None, None).is_err());
+    assert_eq!(
+        desk.copy(None, None),
+        Err("there is no open import".to_owned())
+    );
 }
 
 #[test]

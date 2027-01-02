@@ -302,7 +302,8 @@ fn nothing_is_added_through_a_link() {
         symlink(&target, library.0.path().join("trip")).unwrap();
         for folder in ["trip", "trip/day"] {
             let mut phone = Fake::with(&[("a.jpg", "sea")]);
-            assert!(library.import(&mut phone, folder, &[]).is_err());
+            let refused = library.import(&mut phone, folder, &[]);
+            assert!(matches!(refused, Err(Error::Unwritable(_))), "{refused:?}");
         }
         assert_eq!(fs::read_dir(target).unwrap().count(), 1);
     }
@@ -332,7 +333,8 @@ fn only_files_that_were_just_copied_can_be_placed() {
         twins: Vec::new(),
     };
 
-    assert!(shelf.place(&[placing], Path::new("trip")).is_err());
+    let refused = shelf.place(&[placing], Path::new("trip"));
+    assert!(matches!(refused, Err(Error::Unwritable(_))), "{refused:?}");
     assert_eq!(library.contents(), contents(&[(&notes, "mine")]));
 }
 
@@ -368,7 +370,8 @@ fn a_folder_outside_the_library_is_refused() {
     let library = Library::with(&[]);
     for folder in ["..", "a/../../b", "/tmp"] {
         let mut phone = Fake::with(&[("a.jpg", "sea")]);
-        assert!(library.import(&mut phone, folder, &[]).is_err(), "{folder}");
+        let refused = library.import(&mut phone, folder, &[]);
+        assert!(matches!(refused, Err(Error::Unwritable(_))), "{refused:?}");
     }
 }
 

@@ -154,7 +154,10 @@ fn an_unplugged_phone_ends_the_import_until_it_is_back() {
         stage(view) == Some(&Stage::Failed("Pixel 8 was disconnected".to_owned()))
     });
     assert_eq!(desk.view.sources.len(), 0);
-    assert!(desk.view.ask(Request::Preview(ShotId(0))).is_err());
+    assert_eq!(
+        desk.view.ask(Request::Preview(ShotId(0))),
+        Err("there is no open import".to_owned())
+    );
 
     fs::rename(away, desk.bench.phone()).unwrap();
     desk.view
