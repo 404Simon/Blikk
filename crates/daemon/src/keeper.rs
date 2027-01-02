@@ -8,7 +8,7 @@ use blikk_library::reconcile::reconcile;
 use blikk_library::scan::{is_hidden, scan};
 use blikk_library::scope::Scopes;
 use blikk_library::store::{Job, StoredLibrary, version};
-use crossbeam_channel::{Receiver, Sender, never, select, tick, unbounded};
+use crossbeam_channel::{Receiver, Sender, select, tick, unbounded};
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::hub::{Error, Hub};
@@ -74,10 +74,7 @@ impl Keeper {
     fn wait_for_drive(&self) -> Next {
         self.hub.set_progress(self.library.id, None);
         self.hub.set_presence(self.library.id, Presence::Offline);
-        let retry = match self.library.place {
-            Place::Folder(_) => tick(RETRY),
-            Place::Drive { .. } => never(),
-        };
+        let retry = tick(RETRY);
         loop {
             select! {
                 recv(self.signals) -> signal => match signal {
