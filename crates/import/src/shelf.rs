@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_methods,
-    reason = "this is the one place that adds files to a library"
+    reason = "this is the one place that adds files to a library and clears its own leftovers"
 )]
 
 use std::collections::HashMap;
