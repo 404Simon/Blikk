@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read as _, Write};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -29,6 +29,18 @@ use crate::shelf::{Placing, Shelf, UNFINISHED};
 use crate::source::{Error, Extent, Listing, Moment, Obstacle, Result, Source, SourceFile};
 
 const TAKEN: Duration = Duration::from_secs(1_700_000_000);
+
+pub(crate) fn assemble(source: &mut dyn Source, file: &SourceFile, step: usize) -> Vec<u8> {
+    let mut whole = tempfile::tempfile().unwrap();
+    for at in (0..file.bytes).step_by(step) {
+        let length = (file.bytes - at).min(u64::try_from(step).unwrap());
+        let part = source.preview(file, Extent::Part { at, length }).unwrap();
+        part.write_to(&whole).unwrap();
+    }
+    let mut content = Vec::new();
+    whole.read_to_end(&mut content).unwrap();
+    content
+}
 
 #[derive(Default)]
 struct Fake {

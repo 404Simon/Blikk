@@ -12,7 +12,9 @@ use jiff::tz::TimeZone;
 use proptest::prelude::*;
 use tempfile::TempDir;
 
-use crate::{cr3, draw_from_beginning, draw_thumbnail, extract_motion, inspect, raw};
+use crate::{
+    cr3, draw_from_beginning, draw_from_smaller, draw_thumbnail, extract_motion, inspect, raw,
+};
 
 const TURNED_LEFT: u8 = 6;
 
@@ -280,6 +282,18 @@ fn the_beginning_of_a_photo_has_a_preview() {
         let path = folder.write("c.jpg", &photo);
         assert!(draw_from_beginning(&path, &target).is_err());
     }
+}
+
+#[test]
+fn a_smaller_picture_is_drawn_only_when_it_is_sharp_enough() {
+    let folder = Folder::new();
+    let target = folder.0.path().join("b.jpg");
+    let sharp = folder.write("a.jpg", &jpeg(480, 360));
+    draw_from_smaller(&sharp, &target).unwrap();
+    assert_eq!(image::open(&target).unwrap().width(), 480);
+
+    let blurred = folder.write("c.jpg", &jpeg(160, 120));
+    assert!(draw_from_smaller(&blurred, &target).is_err());
 }
 
 #[test]

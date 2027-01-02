@@ -17,7 +17,7 @@ use blikk_library::class::{Class, kind};
 use blikk_library::scan::is_hidden;
 use plist::Dictionary;
 
-use crate::excerpt::Excerpt;
+use crate::excerpt::{Excerpt, FIRST_SECONDS};
 use crate::phone::is_name;
 use crate::source::{
     Error, Extent, Listing, Moment, Obstacle, Result, Source, SourceFile, size, whole,
@@ -93,21 +93,25 @@ impl Iphone {
         self.files.as_mut().ok_or(Error::Disconnected)
     }
 
-    fn thumbnail(&mut self, video: &Path) -> Result<SourceFile> {
+    fn thumbnail(&mut self, shot: &Path) -> Result<SourceFile> {
         let files = self.files()?;
-        let mut thumbnails = Vec::new();
-        for folder in THUMBNAILS.map(|folder| Path::new(folder).join(video)) {
+        for folder in THUMBNAILS.map(|folder| Path::new(folder).join(shot)) {
             let names = match files.list(&folder) {
                 Err(Error::Changed) => continue,
                 names => names?,
             };
+            let mut thumbnails = Vec::new();
             for path in names.iter().map(|name| folder.join(name)) {
                 let description = files.describe(&path)?;
                 thumbnails.push(description.file(path));
             }
+            if let Some(largest) = thumbnails.into_iter().max_by_key(|file| file.bytes) {
+                return Ok(largest);
+            }
         }
-        let largest = thumbnails.into_iter().max_by_key(|file| file.bytes);
-        largest.ok_or_else(|| Error::Unreadable("the phone has no preview of it".to_owned()))
+        Err(Error::Unreadable(
+            "the phone has no preview of it".to_owned(),
+        ))
     }
 
     fn with<T>(
@@ -226,28 +230,44 @@ impl Source for Iphone {
         self.with(file, |phone, opened| {
             let files = phone.files()?;
             Fingerprint::of(file.bytes, |offset, length| {
-                files.seek(opened, offset)?;
-                let mut sample = Vec::new();
-                while let Some(missing) = length.checked_sub(size(&sample)).filter(|left| *left > 0)
-                {
-                    let bytes = files.read(opened, missing)?;
-                    if bytes.is_empty() {
-                        return Err(Error::Changed);
-                    }
-                    sample.extend(bytes);
-                }
-                Ok(sample)
+                read_part(files, opened, offset, length)
             })
         })
     }
 
-    fn preview(&mut self, file: &SourceFile, _: Extent) -> Result<Excerpt> {
-        if Class::of(&file.path) == Some(Class::Video) {
-            let thumbnail = self.thumbnail(&file.path)?;
-            return whole(self, &thumbnail);
+    fn preview(&mut self, file: &SourceFile, extent: Extent) -> Result<Excerpt> {
+        let is_video = Class::of(&file.path) == Some(Class::Video);
+        match extent {
+            Extent::Beginning => {
+                let thumbnail = self.thumbnail(&file.path)?;
+                whole(self, &thumbnail)
+            }
+            Extent::Enough if is_video => self.with(file, |phone, opened| {
+                let files = phone.files()?;
+                Excerpt::of_video(file.bytes, FIRST_SECONDS, |offset, length| {
+                    read_part(files, opened, offset, length)
+                })
+            }),
+            Extent::Enough => whole(self, file),
+            Extent::Part { at, length } => self.with(file, |phone, opened| {
+                let content = read_part(phone.files()?, opened, at, length)?;
+                Ok(Excerpt::part(file.bytes, at, content))
+            }),
         }
-        whole(self, file)
     }
+}
+
+fn read_part(files: &mut Files, opened: Opened, offset: u64, length: u64) -> Result<Vec<u8>> {
+    files.seek(opened, offset)?;
+    let mut part = Vec::new();
+    while let Some(missing) = length.checked_sub(size(&part)).filter(|left| *left > 0) {
+        let bytes = files.read(opened, missing)?;
+        if bytes.is_empty() {
+            return Err(Error::Changed);
+        }
+        part.extend(bytes);
+    }
+    Ok(part)
 }
 
 fn explain(error: &io::Error) -> Error {

@@ -1,5 +1,5 @@
 use std::collections::{HashSet, VecDeque};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::ops::ControlFlow;
@@ -22,7 +22,6 @@ use blikk_import::excerpt::Excerpt;
 use blikk_import::process::{self, Address, Failure, Fault, Opening, Previews, Remote};
 use blikk_import::shelf::Placing;
 use blikk_import::source::{Extent, Obstacle, SourceFile};
-use blikk_library::class::Class;
 use blikk_library::imports::{self, Candidate, Copied, Queued};
 use blikk_library::reconcile::Known;
 use blikk_library::scan::scan;
@@ -98,9 +97,9 @@ impl Previews for Meanwhile<'_> {
     }
 }
 
-struct Listed {
-    address: Address,
-    shots: Shots,
+pub(crate) struct Listed {
+    pub(crate) address: Address,
+    pub(crate) shots: Shots,
 }
 
 enum Step {
@@ -490,7 +489,7 @@ impl Session {
     }
 }
 
-fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -538,17 +537,7 @@ fn preview_name(device: &Device, file: &SourceFile) -> String {
     HEXLOWER.encode(&hash.finalize())
 }
 
-fn preview_extension(address: &Address, file: &SourceFile) -> OsString {
-    let mut suffix = OsString::from(".");
-    let is_video = Class::of(&file.path) == Some(Class::Video);
-    suffix.push(match (address, file.path.extension()) {
-        (Address::Iphone { .. }, _) if is_video => OsStr::new("jpg"),
-        (_, extension) => extension.unwrap_or_default(),
-    });
-    suffix
-}
-
-fn free_space(root: &Path) -> io::Result<u64> {
+pub(crate) fn free_space(root: &Path) -> io::Result<u64> {
     let volume = rustix::fs::statvfs(root)?;
     Ok(volume.f_bavail.saturating_mul(volume.f_frsize))
 }
@@ -746,8 +735,7 @@ impl Hub {
     }
 
     pub(crate) fn preview(&self, shot: ShotId) -> Result<PathBuf, Error> {
-        let session = self.state().session.clone().ok_or(Error::NoImport)?;
-        let listed = session.listed().ok_or(Error::NoImport)?;
+        let (session, listed) = self.open_listing()?;
         let lead = listed.shots.lead(shot).ok_or(Error::Gone)?;
         let folder = self.paths.cache.join(cache::IMPORT);
         fs::create_dir_all(&folder)?;
@@ -758,40 +746,59 @@ impl Hub {
                 file: root.join(&lead.path),
                 target,
             }),
-            Address::Android { .. } => {
-                let suffix = preview_extension(&listed.address, lead);
-                match self.draw_part(&session, lead, Extent::Beginning, &suffix, &target) {
-                    Err(Error::Unreadable(_)) => {
-                        self.draw_part(&session, lead, Extent::Enough, &suffix, &target)
+            Address::Android { .. } | Address::Iphone { .. } => {
+                match self.draw_part(&session, &listed, lead, Extent::Beginning, &target) {
+                    Err(Error::Unreadable(_) | Error::Device(Failure::Skipped(_))) => {
+                        self.draw_part(&session, &listed, lead, Extent::Enough, &target)
                     }
                     drawn => drawn,
                 }
             }
-            Address::Iphone { .. } => {
-                let suffix = preview_extension(&listed.address, lead);
-                self.draw_part(&session, lead, Extent::Enough, &suffix, &target)
-            }
         })
+    }
+
+    pub(crate) fn open_listing(&self) -> Result<(Arc<Session>, Arc<Listed>), Error> {
+        let session = self.state().session.clone().ok_or(Error::NoImport)?;
+        let listed = session.listed().ok_or(Error::NoImport)?;
+        Ok((session, listed))
+    }
+
+    pub(crate) fn excerpt(
+        &self,
+        session: &Arc<Session>,
+        file: &SourceFile,
+        extent: Extent,
+    ) -> Result<Excerpt, Error> {
+        self.want(session, &session.previews, (file.clone(), extent))
     }
 
     fn draw_part(
         &self,
         session: &Arc<Session>,
+        listed: &Listed,
         file: &SourceFile,
         extent: Extent,
-        suffix: &OsStr,
         target: &Path,
     ) -> Result<(), Error> {
-        let excerpt = self.want(session, &session.previews, (file.clone(), extent))?;
+        let is_thumbnail =
+            extent == Extent::Beginning && matches!(listed.address, Address::Iphone { .. });
+        let extension = if is_thumbnail {
+            OsStr::new("jpg")
+        } else {
+            file.path.extension().unwrap_or_default()
+        };
+        let suffix = [OsStr::new("."), extension].join(OsStr::new(""));
+        let excerpt = self.excerpt(session, file, extent)?;
         let folder = self.paths.cache.join(cache::IMPORT);
         let part = tempfile::Builder::new()
-            .suffix(suffix)
+            .suffix(&suffix)
             .tempfile_in(folder)?;
         excerpt.write_to(part.as_file())?;
         let (file, target) = (part.path().to_owned(), target.to_owned());
         self.perform(match extent {
+            Extent::Beginning if is_thumbnail => Task::DrawFromSmaller { file, target },
             Extent::Beginning => Task::DrawFromBeginning { file, target },
-            Extent::Enough => Task::Draw { file, target },
+            Extent::Enough | Extent::Part { .. } => Task::Draw { file, target },
         })
     }
 

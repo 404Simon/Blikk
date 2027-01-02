@@ -24,7 +24,7 @@ use mtp_rs::mtp::{
 
 #[cfg(feature = "emulator")]
 use crate::emulator;
-use crate::excerpt::Excerpt;
+use crate::excerpt::{Excerpt, FIRST_PICTURE, FIRST_SECONDS};
 use crate::phone::{Connected, OnChange, is_name};
 use crate::process::Address;
 use crate::source::{
@@ -451,18 +451,19 @@ impl Source for Android {
 
     fn preview(&mut self, file: &SourceFile, extent: Extent) -> Result<Excerpt> {
         let is_video = Class::of(&file.path) == Some(Class::Video);
-        if !is_video && extent == Extent::Enough {
-            return whole(self, file);
-        }
         let mut read = |offset, length| {
             self.with(file, |storage, handle| {
                 read_part(storage, handle, offset, length)
             })
         };
-        if is_video {
-            Excerpt::of_video(file.bytes, extent, read)
-        } else {
-            read(0, file.bytes.min(LARGEST_HEADER)).map(Excerpt::whole)
+        match extent {
+            Extent::Beginning if is_video => Excerpt::of_video(file.bytes, FIRST_PICTURE, read),
+            Extent::Beginning => read(0, file.bytes.min(LARGEST_HEADER)).map(Excerpt::whole),
+            Extent::Enough if is_video => Excerpt::of_video(file.bytes, FIRST_SECONDS, read),
+            Extent::Enough => whole(self, file),
+            Extent::Part { at, length } => {
+                read(at, length).map(|content| Excerpt::part(file.bytes, at, content))
+            }
         }
     }
 

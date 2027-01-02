@@ -102,6 +102,10 @@ pub fn draw_from_beginning(path: &Path, target: &Path) -> Result<()> {
     save_thumbnail(&picture, target)
 }
 
+pub fn draw_from_smaller(path: &Path, target: &Path) -> Result<()> {
+    save_thumbnail(&photo::sharp(path)?, target)
+}
+
 fn save_thumbnail(picture: &RgbImage, target: &Path) -> Result<()> {
     let Size { width, height } = fit(picture, THUMBNAIL_EDGE);
     save(

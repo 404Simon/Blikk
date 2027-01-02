@@ -16,6 +16,7 @@ use tempfile::TempDir;
 use crate::emulator::iphone::{Iphone as Emulated, NAME, Trust, UDID};
 use crate::excerpt::Excerpt;
 use crate::phone::Connected;
+use crate::tests::assemble;
 
 use super::muxer::Event;
 use super::watch::watch_at;
@@ -331,7 +332,7 @@ fn a_disconnected_phone_ends_the_import() {
 }
 
 #[test]
-fn the_preview_of_a_video_is_its_largest_thumbnail() {
+fn a_preview_starts_with_the_largest_thumbnail() {
     let bench = Bench::trusted(&[
         ("DCIM/100APPLE/a.MOV", b"film"),
         ("DCIM/100APPLE/b.MOV", b"film"),
@@ -346,24 +347,37 @@ fn the_preview_of_a_video_is_its_largest_thumbnail() {
             "PhotoData/Thumbnails/V2/DCIM/100APPLE/a.MOV/5005.JPG",
             b"large",
         ),
+        (
+            "PhotoData/Thumbnails/V2/DCIM/100APPLE/c.JPG/5005.JPG",
+            b"small photo",
+        ),
     ]);
     let mut phone = bench.open();
     let files = list(&mut phone).files;
 
     assert_eq!(files.len(), 4);
-    assert_eq!(
-        phone.preview(&files[0], Extent::Enough).unwrap(),
-        Excerpt::whole(b"large".to_vec())
-    );
-    assert!(phone.preview(&files[1], Extent::Enough).is_err());
+    let mut beginning = |index: usize| phone.preview(&files[index], Extent::Beginning);
+    for (index, expected) in [(0, "large"), (2, "small photo"), (3, "frame")] {
+        let expected = Excerpt::whole(expected.into());
+        assert_eq!(beginning(index).unwrap(), expected);
+    }
+    assert!(matches!(beginning(1), Err(Error::Unreadable(_))));
     assert_eq!(
         phone.preview(&files[2], Extent::Enough).unwrap(),
         Excerpt::whole(b"photo".to_vec())
     );
-    assert_eq!(
-        phone.preview(&files[3], Extent::Enough).unwrap(),
-        Excerpt::whole(b"frame".to_vec())
-    );
+}
+
+#[test]
+fn a_part_of_a_file_is_read_from_where_it_starts() {
+    let content: Vec<u8> = (0..=u8::MAX).cycle().take(3_000_000).collect();
+    let bench = Bench::trusted(&[("DCIM/100APPLE/a.MOV", &content)]);
+    bench.phone.read_at_most(300_000);
+    let mut phone = bench.open();
+    let file = list(&mut phone).files.remove(0);
+
+    assert_eq!(assemble(&mut phone, &file, 1_100_000), content);
+    assert_eq!(bench.phone.opened_files(), 0);
 }
 
 #[test]

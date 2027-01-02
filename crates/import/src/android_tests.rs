@@ -27,7 +27,7 @@ use crate::phone::Connected;
 use crate::process::{Address, Failure, Previews};
 use crate::shelf::Placing;
 use crate::source::{Error, Extent, Moment, Obstacle, Source, SourceFile};
-use crate::tests::{Desk, Library, NoPreviews, contents};
+use crate::tests::{Desk, Library, NoPreviews, assemble, contents};
 
 const TAKEN: Duration = Duration::from_secs(1_700_000_000);
 
@@ -267,7 +267,11 @@ fn everything_an_import_does_leaves_the_phone_as_it_was() {
     let files = list(&mut phone);
     assert_eq!(files.len(), 2);
     for file in &files {
-        for extent in [Extent::Beginning, Extent::Enough] {
+        for extent in [
+            Extent::Beginning,
+            Extent::Enough,
+            Extent::Part { at: 1, length: 1 },
+        ] {
             drop(phone.preview(file, extent));
         }
         phone.fingerprint(file).unwrap();
@@ -466,6 +470,16 @@ fn the_beginning_of_a_photo_is_enough_to_ask_for() {
         let excerpt = phone.preview(file, Extent::Beginning).unwrap();
         assert_eq!(excerpt, Excerpt::whole(expected.to_vec()));
     }
+}
+
+#[test]
+fn a_part_of_a_file_is_read_from_where_it_starts() {
+    let content: Vec<u8> = (0..=u8::MAX).cycle().take(3_000_000).collect();
+    let emulated = Emulated::new("parts", &[("DCIM/a.mp4", &content)]);
+    let mut phone = emulated.open();
+    let file = list(&mut phone).remove(0);
+
+    assert_eq!(assemble(&mut phone, &file, 1_100_000), content);
 }
 
 struct Curious {

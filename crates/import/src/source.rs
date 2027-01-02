@@ -122,6 +122,7 @@ pub enum Obstacle {
 pub enum Extent {
     Beginning,
     Enough,
+    Part { at: u64, length: u64 },
 }
 
 pub enum Moment<'a> {

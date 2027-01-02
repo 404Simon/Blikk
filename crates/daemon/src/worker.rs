@@ -29,6 +29,12 @@ pub(crate) enum Task {
         #[serde(with = "blikk_core::raw")]
         target: PathBuf,
     },
+    DrawFromSmaller {
+        #[serde(with = "blikk_core::raw")]
+        file: PathBuf,
+        #[serde(with = "blikk_core::raw")]
+        target: PathBuf,
+    },
     Convert {
         #[serde(with = "blikk_core::raw")]
         file: PathBuf,
@@ -50,6 +56,7 @@ impl Task {
             Self::Inspect(file)
             | Self::Draw { file, .. }
             | Self::DrawFromBeginning { file, .. }
+            | Self::DrawFromSmaller { file, .. }
             | Self::Convert { file, .. }
             | Self::ExtractMotion { file, .. } => file,
         }
@@ -118,6 +125,7 @@ fn perform(task: Task) -> Outcome {
         Task::DrawFromBeginning { file, target } => {
             blikk_media::draw_from_beginning(&file, &target)
         }
+        Task::DrawFromSmaller { file, target } => blikk_media::draw_from_smaller(&file, &target),
         Task::Convert { file, target } => blikk_media::convert(&file, &target),
         Task::ExtractMotion {
             file,

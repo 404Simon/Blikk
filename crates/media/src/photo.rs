@@ -135,13 +135,20 @@ pub(crate) fn embedded(path: &Path) -> Result<RgbImage> {
         .zip(number(Tag::JPEGInterchangeFormatLength))
         .and_then(|(rest, length)| rest.get(..length))
         .ok_or(Error::NoPicture)?;
-    let picture = load_jpeg(Cursor::new(picture), None)?;
+    let mut picture = DynamicImage::from(if_sharp(load_jpeg(Cursor::new(picture), None)?)?);
+    picture.apply_orientation(orientation(Some(tags.buf())));
+    Ok(picture.into_rgb8())
+}
+
+pub(crate) fn sharp(path: &Path) -> Result<RgbImage> {
+    if_sharp(load(path, None)?)
+}
+
+fn if_sharp(picture: RgbImage) -> Result<RgbImage> {
     if picture.width().max(picture.height()) < SHARP_ENOUGH {
         return Err(Error::NoPicture);
     }
-    let mut picture = DynamicImage::from(picture);
-    picture.apply_orientation(orientation(Some(tags.buf())));
-    Ok(picture.into_rgb8())
+    Ok(picture)
 }
 
 fn orientation(tags: Option<&[u8]>) -> Orientation {

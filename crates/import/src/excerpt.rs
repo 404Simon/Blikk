@@ -3,10 +3,10 @@ use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
-use crate::source::{Error, Extent, Result, size};
+use crate::source::{Error, Result, size};
 
-const FIRST_PICTURE: u64 = 6 * 1024 * 1024;
-const FIRST_SECONDS: u64 = 16 * 1024 * 1024;
+pub(crate) const FIRST_PICTURE: u64 = 6 * 1024 * 1024;
+pub(crate) const FIRST_SECONDS: u64 = 16 * 1024 * 1024;
 const LARGEST_INDEX: u64 = 64 * 1024 * 1024;
 const MOST_BOXES: usize = 16;
 const HEADER: u64 = 16;
@@ -32,16 +32,19 @@ impl Excerpt {
         }
     }
 
+    pub(crate) fn part(bytes: u64, at: u64, content: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            parts: vec![Part { at, content }],
+        }
+    }
+
     pub(crate) fn of_video(
         bytes: u64,
-        extent: Extent,
+        beginning: u64,
         mut read: impl FnMut(u64, u64) -> Result<Vec<u8>>,
     ) -> Result<Self> {
         let mut take = |at, length| read(at, length).map(|content| Part { at, content });
-        let beginning = match extent {
-            Extent::Beginning => FIRST_PICTURE,
-            Extent::Enough => FIRST_SECONDS,
-        };
         let mut parts = vec![take(0, bytes.min(beginning))?];
         let mut at = 0;
         for _ in 0..MOST_BOXES {
@@ -108,7 +111,7 @@ mod tests {
 
     fn shorten(film: &[u8]) -> (Vec<u8>, u64) {
         let mut taken = 0;
-        let excerpt = Excerpt::of_video(size(film), Extent::Enough, |at, length| {
+        let excerpt = Excerpt::of_video(size(film), FIRST_SECONDS, |at, length| {
             taken += length;
             let at = usize::try_from(at).unwrap();
             Ok(film[at..at + usize::try_from(length).unwrap()].to_vec())
