@@ -3,11 +3,13 @@ set -euo pipefail
 
 pattern='^(feat|fix|test|docs|refactor|chore|ci|perf)(\([a-z-]+\))?: [^ A-Z].*[^.]$'
 failed=0
-while IFS= read -r subject; do
+commits=$(git log --no-merges --perl-regexp --author='^(?!dependabot)' --format='%h %s' "$1")
+while read -r commit subject; do
+    [[ -n $commit ]] || continue
     description=${subject#*: }
-    if [[ ! $subject =~ $pattern || ${#description} -gt 50 ]]; then
-        echo "bad commit subject: $subject" >&2
+    if [[ ! $subject =~ $pattern || ${#description} -gt 50 || -n $(git log -1 --format=%b "$commit") ]]; then
+        echo "bad commit message: $subject" >&2
         failed=1
     fi
-done < <(git log --no-merges --perl-regexp --author='^(?!dependabot)' --format=%s "$1")
+done <<< "$commits"
 exit "$failed"

@@ -27,6 +27,6 @@ A photo and video viewer for Linux desktops. A service indexes libraries, the ap
 
 ## Checks
 
-Run `just check` before every commit. CI runs the same commands.
+Run `just check` before every commit. CI runs the same commands, and also `just test-windows-drive`, `just commits` and `just migrations`. Run `just test-windows-drive` after a change to scanning or importing, it asks for the sudo password.
 
 `just test-phone` runs a whole import from a real phone with the release build and says when to connect, unlock and unplug it. It only reads from the phone, and the copies are deleted afterwards. The same session runs with emulated phones in every test run.
