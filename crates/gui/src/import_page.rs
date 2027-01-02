@@ -1,6 +1,8 @@
 use std::cmp::Reverse;
 
-use blikk_core::import::{Import, LeftOut, Shot, ShotId, ShotKind, ShotState, Source, Stage};
+use blikk_core::import::{
+    Device, Import, LeftOut, Shot, ShotId, ShotKind, ShotState, Source, Stage,
+};
 use blikk_core::item::LocalTime;
 use blikk_core::protocol::Request;
 use rune::{Color, El, Transition, Tx, col, el, row, text};
@@ -254,7 +256,12 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
             p,
             icon_of(source),
             &format!("Unlock {name}"),
-            "If it is unlocked, tap its USB notification and choose “File transfer”.",
+            match source.device {
+                Device::Iphone { .. } => "If it asks whether to trust this computer, tap “Trust”.",
+                Device::Android { .. } | Device::Drive { .. } => {
+                    "If it is unlocked, tap its USB notification and choose “File transfer”."
+                }
+            },
         ),
         Stage::Listing { found } => message(
             p,
@@ -387,7 +394,11 @@ fn left_out_words(left_out: &LeftOut) -> String {
         };
         format!("Could not read {}{more}", first.display())
     });
-    let sentences: Vec<_> = unreadable.into_iter().chain(others).collect();
+    let icloud = (left_out.only_in_icloud > 0).then(|| {
+        let count = grouped(&left_out.only_in_icloud);
+        format!("{count} only in iCloud, open them on the phone to download them")
+    });
+    let sentences: Vec<_> = unreadable.into_iter().chain(icloud).chain(others).collect();
     sentences.join(". ")
 }
 

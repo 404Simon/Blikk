@@ -1,0 +1,326 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "these tests act as the owner of a phone"
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use proptest::prelude::*;
+use tempfile::TempDir;
+
+use crate::emulator::iphone::{Iphone as Emulated, NAME, Trust, UDID};
+use crate::phone::Connected;
+
+use super::muxer::Event;
+use super::watch::watch_at;
+use super::*;
+use blikk_core::import::Device;
+
+const TAKEN: Duration = Duration::from_nanos(1_700_000_000_123_456_789);
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Bench {
+    phone: Emulated,
+    home: TempDir,
+}
+
+impl Bench {
+    fn new(files: &[(&str, &[u8])]) -> Self {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let storage = home.path().join("phone");
+        fs::create_dir(&storage).unwrap();
+        for (path, content) in files {
+            let path = storage.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, content).unwrap();
+            let file = fs::File::options().append(true).open(&path).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + TAKEN).unwrap();
+        }
+        let phone = Emulated::start(&home.path().join("usbmuxd"), &storage).unwrap();
+        Self { phone, home }
+    }
+
+    fn trusted(files: &[(&str, &[u8])]) -> Self {
+        let bench = Self::new(files);
+        bench.phone.answer(Trust::Given);
+        bench
+    }
+
+    fn muxer(&self) -> Muxer {
+        Muxer::at(&self.home.path().join("usbmuxd"))
+    }
+
+    fn storage(&self, path: &str) -> PathBuf {
+        self.home.path().join("phone").join(path)
+    }
+
+    fn locked(&self) -> Iphone {
+        let Event::Arrived { udid, device } = self.muxer().listen().unwrap().next().unwrap() else {
+            panic!("the phone is not connected");
+        };
+        Iphone::at(self.muxer(), udid, device)
+    }
+
+    fn open(&self) -> Iphone {
+        let mut phone = self.locked();
+        assert!(!phone.is_locked().unwrap());
+        phone
+    }
+}
+
+fn watch(muxer: Muxer) -> Receiver<Vec<Connected>> {
+    let (changes, seen) = mpsc::channel();
+    thread::spawn(move || {
+        let Err(error) = watch_at(&muxer, &mut |phones| drop(changes.send(phones.to_vec())));
+        drop(error);
+    });
+    seen
+}
+
+fn list(phone: &mut Iphone) -> Listing {
+    let mut listing = phone.list(&mut |_| Ok(())).unwrap();
+    listing
+        .files
+        .sort_by(|one, other| one.path.cmp(&other.path));
+    listing
+}
+
+fn sizes(seen: &Receiver<Vec<Connected>>) -> usize {
+    seen.recv_timeout(TIMEOUT).unwrap().len()
+}
+
+#[test]
+fn a_phone_lists_its_camera_roll_and_names_the_rest() {
+    let bench = Bench::trusted(&[
+        ("DCIM/100APPLE/IMG_0001.HEIC", b"sea"),
+        ("DCIM/100APPLE/IMG_0001.MOV", b"film"),
+        ("DCIM/100APPLE/IMG_0001.AAE", b"edit"),
+        ("DCIM/101APPLE/IMG_1000.DNG", b"raw"),
+        ("DCIM/101APPLE/IMG_1001.HEIC", b""),
+        ("DCIM/.MISC/hidden.jpg", b"hidden"),
+        ("PhotoData/CPLAssets/group1/7C79.JPG", b"from the iPad"),
+        ("Downloads/book.jpg", b"elsewhere"),
+    ]);
+    let mut phone = bench.open();
+    let listing = list(&mut phone);
+
+    let paths: Vec<_> = listing.files.iter().map(|file| &file.path).collect();
+    assert_eq!(
+        paths,
+        [
+            Path::new("DCIM/100APPLE/IMG_0001.HEIC"),
+            Path::new("DCIM/100APPLE/IMG_0001.MOV"),
+            Path::new("DCIM/101APPLE/IMG_1000.DNG"),
+            Path::new("PhotoData/CPLAssets/group1/7C79.JPG"),
+        ]
+    );
+    assert_eq!(listing.left_out.kinds, [("AAE".to_owned(), 1)].into());
+    assert_eq!(listing.left_out.only_in_icloud, 1);
+    assert_eq!(listing.left_out.unreadable.len(), 0);
+    let taken = i64::try_from(TAKEN.as_nanos()).unwrap();
+    assert!(
+        listing
+            .files
+            .iter()
+            .all(|file| file.modified == Some(taken))
+    );
+    assert_eq!(content(&mut phone, &listing.files[1]).unwrap(), b"film");
+    assert!(!bench.phone.has_been_changed());
+}
+
+#[test]
+fn a_phone_without_photos_is_empty() {
+    let bench = Bench::trusted(&[]);
+    assert_eq!(list(&mut bench.open()), Listing::default());
+}
+
+#[test]
+fn a_new_phone_waits_until_this_computer_is_trusted() {
+    let bench = Bench::new(&[("DCIM/100APPLE/a.jpg", b"sea")]);
+    bench.phone.lock(true);
+    let mut phone = bench.locked();
+    assert!(phone.is_locked().unwrap());
+    bench.phone.lock(false);
+    assert!(phone.is_locked().unwrap());
+    bench.phone.answer(Trust::Given);
+
+    assert!(!phone.is_locked().unwrap());
+    assert_eq!(list(&mut phone).files.len(), 1);
+    bench.phone.answer(Trust::Denied);
+    assert_eq!(list(&mut bench.open()).files.len(), 1);
+}
+
+#[test]
+fn a_phone_that_is_not_allowed_to_trust_says_so() {
+    let bench = Bench::new(&[]);
+    bench.phone.answer(Trust::Denied);
+    assert!(matches!(bench.locked().is_locked(), Err(Error::Untrusted)));
+}
+
+#[test]
+fn a_phone_that_forgot_this_computer_is_asked_again() {
+    let bench = Bench::trusted(&[("DCIM/100APPLE/a.jpg", b"sea")]);
+    drop(bench.open());
+    bench.phone.forget_hosts();
+    bench.phone.answer(Trust::Asked);
+
+    let mut phone = bench.locked();
+    assert!(phone.is_locked().unwrap());
+    bench.phone.answer(Trust::Given);
+    assert!(!phone.is_locked().unwrap());
+}
+
+#[test]
+fn a_known_phone_waits_until_its_screen_is_unlocked() {
+    let bench = Bench::trusted(&[("DCIM/100APPLE/a.jpg", b"sea")]);
+    drop(bench.open());
+    bench.phone.lock(true);
+    let mut phone = bench.locked();
+    assert!(phone.is_locked().unwrap());
+    bench.phone.lock(false);
+    assert!(!phone.is_locked().unwrap());
+}
+
+#[test]
+fn a_phone_that_locks_later_still_hands_out_its_photos() {
+    let bench = Bench::trusted(&[("DCIM/100APPLE/a.jpg", b"sea")]);
+    let mut phone = bench.open();
+    bench.phone.lock(true);
+    let files = list(&mut phone).files;
+    assert_eq!(content(&mut phone, &files[0]).unwrap(), b"sea");
+}
+
+#[test]
+fn a_photo_that_changed_or_disappeared_is_not_copied() {
+    let bench = Bench::trusted(&[
+        ("DCIM/100APPLE/a.jpg", b"sea"),
+        ("DCIM/100APPLE/b.jpg", b"lake"),
+        ("DCIM/100APPLE/c.jpg", b"hill"),
+    ]);
+    let mut phone = bench.open();
+    let files = list(&mut phone).files;
+    fs::write(bench.storage("DCIM/100APPLE/a.jpg"), b"new").unwrap();
+    fs::remove_file(bench.storage("DCIM/100APPLE/b.jpg")).unwrap();
+
+    for gone in &files[..2] {
+        let read = content(&mut phone, gone);
+        assert!(matches!(read, Err(Error::Changed)), "{read:?}");
+    }
+    assert!(matches!(phone.fingerprint(&files[1]), Err(Error::Changed)));
+    assert_eq!(content(&mut phone, &files[2]).unwrap(), b"hill");
+}
+
+#[test]
+fn a_cancelled_copy_leaves_the_phone_usable() {
+    let film = vec![7; 5_000_000];
+    let bench = Bench::trusted(&[("DCIM/100APPLE/a.mov", &film)]);
+    let mut phone = bench.open();
+    let files = list(&mut phone).files;
+    for _ in 0..3 {
+        let read = phone.read(&files[0], &mut |_| Err(Error::Cancelled));
+        assert!(matches!(read, Err(Error::Cancelled)));
+    }
+    assert_eq!(content(&mut phone, &files[0]).unwrap(), film);
+}
+
+#[test]
+fn a_disconnected_phone_ends_the_import() {
+    let film = vec![7; 5_000_000];
+    let bench = Bench::trusted(&[("DCIM/100APPLE/a.mov", &film)]);
+    let mut phone = bench.open();
+    let files = list(&mut phone).files;
+    let read = phone.read(&files[0], &mut |_| {
+        bench.phone.unplug();
+        Ok(())
+    });
+
+    assert!(matches!(read, Err(Error::Disconnected)), "{read:?}");
+    assert!(matches!(phone.is_locked(), Err(Error::Disconnected)));
+}
+
+#[test]
+fn the_preview_of_a_video_is_its_largest_thumbnail() {
+    let bench = Bench::trusted(&[
+        ("DCIM/100APPLE/a.MOV", b"film"),
+        ("DCIM/100APPLE/b.MOV", b"film"),
+        ("DCIM/100APPLE/d.MOV", b"film"),
+        (
+            "PhotoData/Thumbnails/VideoKeyFrames/DCIM/100APPLE/d.MOV/LocalVideoKeyFrame.jpg",
+            b"frame",
+        ),
+        ("DCIM/100APPLE/c.JPG", b"photo"),
+        ("PhotoData/Thumbnails/V2/DCIM/100APPLE/a.MOV/5003.JPG", b"s"),
+        (
+            "PhotoData/Thumbnails/V2/DCIM/100APPLE/a.MOV/5005.JPG",
+            b"large",
+        ),
+    ]);
+    let mut phone = bench.open();
+    let files = list(&mut phone).files;
+
+    assert_eq!(files.len(), 4);
+    assert_eq!(phone.preview(&files[0]).unwrap(), b"large");
+    assert!(phone.preview(&files[1]).is_err());
+    assert_eq!(phone.preview(&files[2]).unwrap(), b"photo");
+    assert_eq!(phone.preview(&files[3]).unwrap(), b"frame");
+}
+
+#[test]
+fn phones_are_noticed_while_they_come_and_go() {
+    let bench = Bench::new(&[]);
+    let seen = watch(bench.muxer());
+    let phones = seen.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(phones.len(), 1);
+    assert_eq!(phones[0].name, NAME);
+    let udid = UDID.to_owned();
+    assert_eq!(phones[0].device, Device::Iphone { udid });
+
+    bench.phone.unplug();
+    assert_eq!(sizes(&seen), 0);
+    bench.phone.plug_in();
+    let again = seen.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(again[0].device, phones[0].device);
+    assert_ne!(again[0].address, phones[0].address);
+}
+
+#[test]
+fn phones_are_noticed_when_usbmuxd_starts_and_ends_with_them() {
+    let Bench { phone, home } = Bench::new(&[]);
+    drop(phone);
+    let socket = home.path().join("usbmuxd");
+    let seen = watch(Muxer::at(&socket));
+    assert!(seen.recv_timeout(Duration::from_millis(200)).is_err());
+
+    for _ in 0..2 {
+        let phone = Emulated::start(&socket, &home.path().join("phone")).unwrap();
+        assert_eq!(sizes(&seen), 1);
+        drop(phone);
+        while sizes(&seen) != 0 {}
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn any_file_arrives_unchanged_in_pieces_of_any_size(
+        content in prop::collection::vec(any::<u8>(), 0..300_000),
+        most in 1_000_u64..200_000,
+    ) {
+        let bench = Bench::trusted(&[("DCIM/100APPLE/a.jpg", &content)]);
+        bench.phone.read_at_most(most);
+        let mut phone = bench.open();
+        let files = list(&mut phone).files;
+        let on_disk = fs::File::open(bench.storage("DCIM/100APPLE/a.jpg")).unwrap();
+
+        prop_assert_eq!(&super::content(&mut phone, &files[0]).unwrap(), &content);
+        prop_assert_eq!(
+            phone.fingerprint(&files[0]).unwrap(),
+            Fingerprint::of_file(&on_disk).unwrap()
+        );
+    }
+}

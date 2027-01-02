@@ -464,7 +464,7 @@ fn a_card_is_imported_by_a_confined_process() {
     assert!(paths.eq(["DCIM/100/a.jpg", "PRIVATE/CLIP/b.MP4"].map(Path::new)));
     let left_out = LeftOut {
         kinds: [("XYZ".to_owned(), 2)].into(),
-        unreadable: Vec::new(),
+        ..LeftOut::default()
     };
     assert_eq!(listing.left_out, left_out);
     listing.files.truncate(1);

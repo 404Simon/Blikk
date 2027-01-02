@@ -54,6 +54,7 @@ impl Source for Drive {
             left_out: LeftOut {
                 kinds: scan.others,
                 unreadable: scan.unreadable,
+                ..LeftOut::default()
             },
         })
     }

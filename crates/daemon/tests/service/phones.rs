@@ -44,7 +44,7 @@ impl Desk {
 
     fn open(&mut self) {
         let device = self.view.sources[0].device.clone();
-        assert!(matches!(device, Device::Phone { .. }));
+        assert!(matches!(device, Device::Android { .. }));
         let library = self.library;
         self.view
             .ask(Request::OpenImport { device, library })

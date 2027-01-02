@@ -3,7 +3,7 @@
     reason = "these tests act as the owner of a phone"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,8 @@ use mtp_rs::virtual_device::{
 };
 use tempfile::TempDir;
 
-use crate::phone::{Connected, Phone};
+use crate::android::Android;
+use crate::phone::Connected;
 use crate::process::Address;
 use crate::shelf::Placing;
 use crate::source::{Error, Source, SourceFile};
@@ -80,8 +81,8 @@ impl Emulated {
         }
     }
 
-    fn open(&self) -> Phone {
-        let mut phone = Phone::open(self.location).unwrap();
+    fn open(&self) -> Android {
+        let mut phone = Android::open(self.location).unwrap();
         assert!(!phone.is_locked().unwrap());
         phone
     }
@@ -93,13 +94,13 @@ impl Drop for Emulated {
     }
 }
 
-fn list(phone: &mut Phone) -> Vec<SourceFile> {
+fn list(phone: &mut Android) -> Vec<SourceFile> {
     let mut files = phone.list(&mut |_| Ok(())).unwrap().files;
     files.sort_by(|one, other| one.path.cmp(&other.path));
     files
 }
 
-fn read(phone: &mut Phone, file: &SourceFile) -> Result<Vec<u8>, Error> {
+fn read(phone: &mut Android, file: &SourceFile) -> Result<Vec<u8>, Error> {
     let mut content = Vec::new();
     phone.read(file, &mut |bytes| {
         content.extend(bytes);
@@ -277,7 +278,7 @@ fn storages_without_a_usable_name_stay_apart() {
 #[test]
 fn phones_without_a_serial_number_stay_apart() {
     let phones = [(); 2].map(|()| Emulated::new("", &[("a.jpg", b"sea")]));
-    let connected: BTreeSet<_> = MtpDevice::list_devices()
+    let connected: HashSet<_> = MtpDevice::list_devices()
         .unwrap()
         .into_iter()
         .filter(|device| {
@@ -285,7 +286,7 @@ fn phones_without_a_serial_number_stay_apart() {
                 .iter()
                 .any(|phone| phone.location == device.location_id)
         })
-        .map(|device| Connected::from(device).id)
+        .map(|device| Connected::from(device).device)
         .collect();
 
     assert_eq!(connected.len(), 2);
@@ -342,7 +343,7 @@ fn listing_a_large_folder_can_be_stopped_halfway() {
 
 #[test]
 fn a_missing_phone_is_disconnected() {
-    assert!(matches!(Phone::open(1), Err(Error::Disconnected)));
+    assert!(matches!(Android::open(1), Err(Error::Disconnected)));
 }
 
 #[test]
@@ -350,7 +351,7 @@ fn a_phone_is_imported_by_a_confined_process() {
     let emulated = Emulated::new("confined", &[("DCIM/a.jpg", b"sea")]);
     let library = Library::with(&[]);
     let mut desk = Desk::at(
-        Address::Phone {
+        Address::Android {
             location: emulated.location,
         },
         &library,

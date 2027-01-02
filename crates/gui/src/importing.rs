@@ -109,14 +109,15 @@ pub(crate) fn with_failed(copied: String, import: &Import) -> String {
 fn is_on(library: &Library, device: &Device) -> bool {
     match (&library.place, device) {
         (Place::Drive { volume, .. }, Device::Drive { volume: source }) => volume == source,
-        (Place::Folder(_), Device::Drive { .. }) | (_, Device::Phone { .. }) => false,
+        (Place::Folder(_), Device::Drive { .. })
+        | (_, Device::Android { .. } | Device::Iphone { .. }) => false,
     }
 }
 
 pub(crate) const fn icon_of(source: &Source) -> Icon {
     match source.device {
         Device::Drive { .. } => Icon::Import,
-        Device::Phone { .. } => Icon::Phone,
+        Device::Android { .. } | Device::Iphone { .. } => Icon::Phone,
     }
 }
 

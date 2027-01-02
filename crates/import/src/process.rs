@@ -12,9 +12,10 @@ use crossbeam_channel::{Receiver, unbounded};
 use landlock::RulesetStatus;
 use serde::{Deserialize, Serialize};
 
+use crate::android::Android;
 use crate::confine;
 use crate::drive::Drive;
-use crate::phone::Phone;
+use crate::iphone::Iphone;
 use crate::shelf::{Placing, Shelf};
 use crate::source::{Error, Listing, Result, Source, SourceFile};
 
@@ -26,7 +27,8 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Address {
     Drive(#[serde(with = "blikk_core::raw")] PathBuf),
-    Phone { location: u64 },
+    Android { location: u64 },
+    Iphone { udid: String, device: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +98,8 @@ pub fn run(mut input: impl Read + Send + 'static, mut output: impl Write) -> io:
 fn open(opening: &Opening) -> Result<Importer> {
     let source: Box<dyn Source> = match &opening.address {
         Address::Drive(root) => Box::new(Drive::new(root.clone())),
-        Address::Phone { location } => Box::new(Phone::open(*location)?),
+        Address::Android { location } => Box::new(Android::open(*location)?),
+        Address::Iphone { udid, device } => Box::new(Iphone::open(udid.clone(), *device)?),
     };
     let unfinished = Shelf::prepare(&opening.library)?;
     let status = confine::to_adding(&opening.library, &[&unfinished, Path::new(DEVICES)])

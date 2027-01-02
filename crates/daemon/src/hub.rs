@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -13,6 +13,7 @@ use blikk_core::paths::Paths;
 use blikk_core::protocol::{Event, Frame, Opened, Request, Response, Snapshot};
 use blikk_core::timeline::{Change, Timeline};
 use blikk_import::phone::Connected;
+use blikk_import::process::Address;
 use blikk_library::class::Class;
 use blikk_library::reconcile::{Known, Plan};
 use blikk_library::scope::Scopes;
@@ -24,6 +25,7 @@ use crate::drives::{self, Drives, Filesystem};
 use crate::imports::Session;
 use crate::keeper::{self, Signal};
 use crate::launcher::Launcher;
+use crate::phones::System;
 use crate::pool::Pool;
 use crate::volumes;
 use crate::worker::{Outcome, Task};
@@ -80,7 +82,7 @@ pub(crate) struct State {
     pub(crate) libraries: Vec<Library>,
     albums: Vec<Album>,
     removable: Vec<Drive>,
-    phones: Vec<Connected>,
+    phones: BTreeMap<System, Vec<Connected>>,
     new_drives: Vec<Drive>,
     pub(crate) sources: Vec<Source>,
     pub(crate) session: Option<Arc<Session>>,
@@ -106,7 +108,7 @@ impl Hub {
             libraries: store.libraries()?.into_iter().map(library).collect(),
             albums: store.albums()?,
             removable: Vec::new(),
-            phones: Vec::new(),
+            phones: BTreeMap::new(),
             new_drives: Vec::new(),
             sources: Vec::new(),
             session: None,
@@ -178,9 +180,9 @@ impl Hub {
         state.refresh_drives()
     }
 
-    pub(crate) fn set_phones(&self, phones: &[Connected]) {
+    pub(crate) fn set_phones(&self, system: System, phones: &[Connected]) {
         let mut state = self.state();
-        state.phones = phones.to_vec();
+        state.phones.insert(system, phones.to_vec());
         state.refresh_sources();
     }
 
@@ -518,9 +520,10 @@ impl State {
         self.tell(Event::Libraries(self.libraries.clone()));
     }
 
-    pub(crate) fn phone(&self, id: &str) -> Option<u64> {
-        let phone = self.phones.iter().find(|phone| phone.id == id)?;
-        Some(phone.location)
+    pub(crate) fn address_of(&self, phone: &Device) -> Option<Address> {
+        let mut phones = self.phones.values().flatten();
+        let phone = phones.find(|connected| connected.device == *phone)?;
+        Some(phone.address.clone())
     }
 
     fn known_volumes(&self) -> HashSet<String> {
@@ -534,10 +537,8 @@ impl State {
     }
 
     fn refresh_sources(&mut self) {
-        let phones = self.phones.iter().map(|phone| Source {
-            device: Device::Phone {
-                id: phone.id.clone(),
-            },
+        let phones = self.phones.values().flatten().map(|phone| Source {
+            device: phone.device.clone(),
             name: phone.name.clone(),
         });
         let drives = self.removable.iter().map(|drive| Source {

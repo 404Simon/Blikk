@@ -9,14 +9,16 @@ use crate::item::{AlbumId, LibraryId, LocalTime};
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Device {
     Drive { volume: String },
-    Phone { id: String },
+    Android { id: String },
+    Iphone { udid: String },
 }
 
 impl Display for Device {
     fn fmt(&self, formatter: &mut Formatter) -> fmt::Result {
         match self {
             Self::Drive { volume } => write!(formatter, "drive:{volume}"),
-            Self::Phone { id } => write!(formatter, "phone:{id}"),
+            Self::Android { id } => write!(formatter, "android:{id}"),
+            Self::Iphone { udid } => write!(formatter, "iphone:{udid}"),
         }
     }
 }
@@ -95,6 +97,7 @@ pub struct Import {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
     pub kinds: BTreeMap<String, u64>,
+    pub only_in_icloud: u64,
     #[serde(with = "crate::raw")]
     pub unreadable: Vec<PathBuf>,
 }

@@ -73,10 +73,14 @@ jiff = "1.1"
 kamadak-exif = "0.6"
 mtp-rs = "0.43.1"
 notify = "9"
+pem = "4"
+plist = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "2dbe6988f741a8a01e54ca6025c3693b7d9f1951", features = ["native-file-dialog"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustix = { version = "1", features = ["event", "fs", "process", "thread"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"

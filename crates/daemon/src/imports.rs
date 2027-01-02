@@ -227,9 +227,9 @@ impl Session {
                 let drives = hub.drives.as_ref().ok_or(drives::Error::Gone)?;
                 Ok(Address::Drive(drives.open(volume)?))
             }
-            Device::Phone { id } => {
-                let location = hub.state().phone(id).ok_or(Error::Disconnected)?;
-                Ok(Address::Phone { location })
+            phone @ (Device::Android { .. } | Device::Iphone { .. }) => {
+                let address = hub.state().address_of(phone);
+                Ok(address.ok_or(Error::Disconnected)?)
             }
         }
     }
@@ -241,9 +241,8 @@ impl Session {
                 .as_ref()
                 .and_then(|drives| drives.folder_of(volume).ok()?)
                 .map(Address::Drive),
-            Device::Phone { id } => {
-                let location = hub.state().phone(id);
-                location.map(|location| Address::Phone { location })
+            phone @ (Device::Android { .. } | Device::Iphone { .. }) => {
+                hub.state().address_of(phone)
             }
         };
         now.as_ref() == Some(address)
@@ -661,7 +660,7 @@ impl Hub {
                 file: root.join(&lead.path),
                 target,
             }),
-            Address::Phone { .. } => {
+            Address::Android { .. } | Address::Iphone { .. } => {
                 let content = self.fetch_preview(&session, lead)?;
                 let mut file = tempfile::Builder::new()
                     .suffix(&preview_extension(lead))

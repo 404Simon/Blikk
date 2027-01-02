@@ -6,6 +6,8 @@ use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::LeftOut;
 use serde::{Deserialize, Serialize};
 
+const LARGEST_PREVIEW: u64 = 64 * 1024 * 1024;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("the import was cancelled")]
@@ -16,6 +18,8 @@ pub enum Error {
     InUse,
     #[error("this computer does not let Blikk use it")]
     Forbidden,
+    #[error("the phone was not allowed to trust this computer, connect it again to be asked")]
+    Untrusted,
     #[error("the device stopped answering, disconnect it and try again")]
     Unresponsive,
     #[error("could not read it: {0}")]
@@ -58,6 +62,7 @@ impl Error {
             Self::Disconnected
             | Self::InUse
             | Self::Forbidden
+            | Self::Untrusted
             | Self::Unresponsive
             | Self::Busy
             | Self::Full => true,
@@ -111,4 +116,22 @@ pub trait Source {
     ) -> Result<()>;
     fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint>;
     fn preview(&mut self, file: &SourceFile) -> Result<Vec<u8>>;
+}
+
+pub(crate) fn size<T>(items: &[T]) -> u64 {
+    u64::try_from(items.len()).unwrap_or(u64::MAX)
+}
+
+pub(crate) fn content(source: &mut dyn Source, file: &SourceFile) -> Result<Vec<u8>> {
+    if file.bytes > LARGEST_PREVIEW {
+        return Err(Error::Unreadable(
+            "it is too large for a preview".to_owned(),
+        ));
+    }
+    let mut content = Vec::new();
+    source.read(file, &mut |bytes| {
+        content.extend(bytes);
+        Ok(())
+    })?;
+    Ok(content)
 }

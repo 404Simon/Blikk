@@ -136,6 +136,7 @@ fn left_out() -> LeftOut {
     let kinds = [("CTG", 2), ("CRW", 1200), ("XML", 3), ("", 1), ("TXT", 1)];
     LeftOut {
         kinds: kinds.map(|(kind, count)| (kind.to_owned(), count)).into(),
+        only_in_icloud: 1204,
         unreadable: vec!["lost+found".into(), "private".into()],
     }
 }
@@ -235,35 +236,39 @@ fn a_new_drive_leads_to_its_import() {
 }
 
 #[test]
-fn a_locked_phone_asks_to_be_unlocked() {
-    let phone = Source {
-        device: Device::Phone {
-            id: "18d1:1".to_owned(),
-        },
-        name: "Pixel 8".to_owned(),
+fn a_locked_phone_says_what_to_do_on_it() {
+    let pixel = Device::Android {
+        id: "18d1:1".to_owned(),
     };
-    let mut bench = Bench::new(
-        SIZE,
-        true,
-        Snapshot {
-            sources: vec![phone.clone()],
-            ..snapshot(photos(3, 3))
-        },
-    );
-    bench.click("go-source-0");
-    let request = Request::OpenImport {
-        device: phone.device.clone(),
-        library: LibraryId(1),
+    let iphone = Device::Iphone {
+        udid: "00008110".to_owned(),
     };
-    assert_eq!(order(&mut bench), request);
-    let locked = Import {
-        source: phone,
-        ..import(Stage::Locked)
-    };
-    bench.tell(Event::Import(Some(locked)));
-    bench.answer(Ok(Response::Done));
+    for (device, hint) in [(pixel, "“File transfer”"), (iphone, "“Trust”")] {
+        let phone = Source {
+            device: device.clone(),
+            name: "My phone".to_owned(),
+        };
+        let mut bench = Bench::new(
+            SIZE,
+            true,
+            Snapshot {
+                sources: vec![phone.clone()],
+                ..snapshot(photos(3, 3))
+            },
+        );
+        bench.click("go-source-0");
+        let library = LibraryId(1);
+        assert_eq!(order(&mut bench), Request::OpenImport { device, library });
+        let locked = Import {
+            source: phone,
+            ..import(Stage::Locked)
+        };
+        bench.tell(Event::Import(Some(locked)));
+        bench.answer(Ok(Response::Done));
 
-    assert!(bench.shows("Unlock Pixel 8"));
+        assert!(bench.shows("Unlock My phone"));
+        assert!(bench.shows(hint), "{hint}");
+    }
 }
 
 #[test]
@@ -616,7 +621,7 @@ fn files_that_are_left_out_are_named() {
         left_out: left_out(),
         ..import(Stage::Ready)
     })));
-    assert!(bench.shows("Could not read lost+found and 1 more. Files not shown: 1,200 CRW, 3 XML, 2 CTG, 1 unnamed, 1 more"));
+    assert!(bench.shows("Could not read lost+found and 1 more. 1,204 only in iCloud, open them on the phone to download them. Files not shown: 1,200 CRW, 3 XML, 2 CTG, 1 unnamed, 1 more"));
 }
 
 #[test]
