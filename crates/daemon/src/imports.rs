@@ -822,6 +822,7 @@ impl State {
             return;
         }
         self.session = None;
+        session.is_watched.store(false, Ordering::Relaxed);
         let Some(mut import) = self.import.take() else {
             return;
         };
