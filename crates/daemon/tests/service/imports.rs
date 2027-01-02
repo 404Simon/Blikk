@@ -496,6 +496,25 @@ fn leaving_ends_an_idle_import_but_lets_a_busy_one_finish() {
 }
 
 #[test]
+fn an_import_that_still_waits_can_be_left() {
+    let mut desk = Desk::with_card(1);
+    let unfinished = desk.bench.pictures().join(".blikk-import");
+    fs::create_dir(&unfinished).unwrap();
+    let last_import = File::open(&unfinished).unwrap();
+    last_import.lock().unwrap();
+    desk.view.ask(open(desk.library, "card")).unwrap();
+    desk.view
+        .wait_until("connecting", |view| stage(view) == Some(&Stage::Connecting));
+    desk.view.ask(Request::LeaveImport).unwrap();
+    drop(last_import);
+
+    desk.view.wait_until("closing the import", |view| {
+        assert!(matches!(stage(view), None | Some(Stage::Connecting)));
+        view.import.is_none()
+    });
+}
+
+#[test]
 fn previews_are_drawn_without_touching_the_card() {
     let mut desk = Desk::with_card(2);
     let before = desk.on_card();

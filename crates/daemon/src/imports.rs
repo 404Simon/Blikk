@@ -212,7 +212,11 @@ impl Session {
     fn serve(self: &Arc<Self>, hub: &Hub, wakes: &Receiver<()>) -> Result<(), End> {
         let name = &self.source.name;
         let address = self.address(hub)?;
-        let mut importer = self.start(hub, address.clone())?;
+        let started = self.start(hub, address.clone());
+        let mut importer = match self.unless_left() {
+            ControlFlow::Continue(()) => started?,
+            ControlFlow::Break(()) => return Err(End::Left),
+        };
         let mut before = None;
         importer.reach(&mut |obstacle| {
             if before.replace(obstacle) != Some(obstacle) {
