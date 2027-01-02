@@ -8,7 +8,8 @@ use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use crate::days::date_time;
 use crate::dialogs::{Dialog, entry};
 use crate::icons::Icon;
-use crate::state::{Route, State, sentence};
+use crate::problems::words;
+use crate::state::{Route, State};
 use crate::texts::{say, say_count};
 use crate::theme::{self, Palette, RADIUS};
 use crate::widgets::{Look, answers, dialog, field, pressable};
@@ -111,7 +112,7 @@ fn pick_folder(s: &mut State) {
         tx.open_folder(options, move |s: &mut State, answer, tx| match answer {
             Ok(Some(folder)) => choose_folder(s, id, folder),
             Ok(None) => {}
-            Err(error) => s.toast(error.to_string(), tx),
+            Err(_unopened) => s.toast(say!("problem.folder_window"), tx),
         });
     });
 }
@@ -248,7 +249,7 @@ fn start(s: &mut State, _: &mut Tx) {
         let Err(error) = answer else {
             return;
         };
-        s.toast(sentence(&error), tx);
+        s.toast(words(&error), tx);
         let can_try_again = s.route == Route::Import && s.importing.listing == listing;
         if can_try_again && s.dialog.is_none() {
             s.dialog = Some(Dialog::Import(form));

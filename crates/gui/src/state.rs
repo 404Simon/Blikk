@@ -19,6 +19,7 @@ use crate::layout::{Layout, Row};
 use crate::link::Link;
 use crate::pictures::Pictures;
 use crate::preferences::Preferences;
+use crate::problems::words;
 use crate::scroll::Scroll;
 use crate::selection::Selection;
 use crate::shell::{self, MARGIN};
@@ -454,7 +455,7 @@ impl State {
         self.link
             .send(request, |state, answer: Answer, tx| match answer {
                 Ok(response) => on_done(state, response, tx),
-                Err(error) => state.toast(sentence(&error), tx),
+                Err(error) => state.toast(words(&error), tx),
             });
     }
 
@@ -476,7 +477,7 @@ impl State {
         tx.open_folder(options, |state: &mut Self, answer, tx| match answer {
             Ok(Some(folder)) => state.add_library(&folder),
             Ok(None) => {}
-            Err(error) => state.toast(error.to_string(), tx),
+            Err(_unopened) => state.toast(say!("problem.folder_window"), tx),
         });
     }
 
@@ -516,11 +517,4 @@ impl State {
 fn after(shown: &[impl Tiled], taken: LocalTime) -> (usize, usize) {
     let after = shown.partition_point(|item| item.taken() > taken);
     (after, shown.len())
-}
-
-pub(crate) fn sentence(text: &str) -> String {
-    let mut letters = text.chars();
-    letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
 }

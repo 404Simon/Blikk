@@ -12,6 +12,7 @@ use blikk_core::client::{Answer, Client, Listener};
 use blikk_core::import::{Import, Shot, Source};
 use blikk_core::item::{Album, Drive, Item, Library, LibraryId, Presence, Thumbnail};
 use blikk_core::paths::Paths;
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Event, Request, Response};
 use blikk_core::timeline::Timeline;
 use blikk_import::emulator::android::PHONE;
@@ -75,7 +76,7 @@ impl View {
             .send(request, move |answer| drop(sender.send(answer)));
         answer
             .recv_timeout(self.patience)
-            .map_err(|error| error.to_string())?
+            .unwrap_or(Err(Problem::Unresponsive))
     }
 
     pub(crate) fn leave_right_after(self, request: Request) {

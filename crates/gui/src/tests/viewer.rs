@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use blikk_core::item::{AlbumId, ItemId, Kind, Presence};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Event, Opened, Request, Response};
 use rune::{Key, WheelEvent};
 
@@ -104,9 +105,7 @@ fn a_photo_that_is_gone_says_so() {
     bench.rt.state.equip(Arc::new(|| {}));
     bench.click("photo-4");
     assert_eq!(bench.answer_open(), ItemId(4));
-    bench.wait_until("the error", |bench| {
-        bench.shows("This photo cannot be read")
-    });
+    bench.wait_until("the error", |bench| bench.shows("The file cannot be read"));
 }
 
 #[test]
@@ -114,11 +113,11 @@ fn a_photo_is_opened_again_after_the_service_was_away() {
     let mut bench = usual(1, 1);
     bench.click("photo-1");
     bench.request();
-    bench.answer(Err("the service was stopped".to_owned()));
-    assert!(bench.shows("The service was stopped"));
+    bench.answer(Err(Problem::NoService));
+    assert!(bench.shows("The Blikk service is not running"));
 
     bench.tell(Event::Snapshot(Box::new(snapshot(photos(1, 1)))));
-    assert!(!bench.shows("The service was stopped"));
+    assert!(!bench.shows("The Blikk service is not running"));
     assert_eq!(bench.answer_open(), ItemId(1));
 }
 

@@ -4,6 +4,7 @@ pub mod frame;
 pub mod import;
 pub mod item;
 pub mod paths;
+pub mod problem;
 pub mod protocol;
 pub mod raw;
 pub mod timeline;

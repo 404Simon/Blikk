@@ -16,9 +16,10 @@ use crate::importing::{icon_of, with_failed};
 use crate::layout::Tile;
 use crate::numbers::{bytes_label, share};
 use crate::photos::sizes;
+use crate::problems::words;
 use crate::selection::Selection;
 use crate::shell::{MARGIN, Scene, photos_width};
-use crate::state::{Route, State, sentence};
+use crate::state::{Route, State};
 use crate::texts::{number, say, say_count};
 use crate::theme::{self, CONTROL, Palette, RADIUS, TILE_RADIUS};
 use crate::widgets::{Look, button, icon_button, pressable, progress};
@@ -72,17 +73,26 @@ impl Tiled for Shot {
         let can_be_copied = self.state.can_be_copied();
         let (note, badge) = match &self.state {
             ShotState::New => (None, None),
-            ShotState::Known => (Some(say!("import.state_known")), Some(Icon::Check)),
-            ShotState::Waiting => (Some(say!("import.state_waiting")), Some(Icon::Clock)),
-            ShotState::Copied => (Some(say!("import.state_copied")), Some(Icon::Check)),
-            ShotState::Failed(reason) => (Some(reason.as_str()), Some(Icon::Warning)),
+            ShotState::Known => (
+                Some(say!("import.state_known").to_owned()),
+                Some(Icon::Check),
+            ),
+            ShotState::Waiting => (
+                Some(say!("import.state_waiting").to_owned()),
+                Some(Icon::Clock),
+            ),
+            ShotState::Copied => (
+                Some(say!("import.state_copied").to_owned()),
+                Some(Icon::Check),
+            ),
+            ShotState::Failed(problem) => (Some(words(problem)), Some(Icon::Warning)),
         };
         let what = match self.kind {
             ShotKind::Photo => say!("kind.photo"),
             ShotKind::Live => say!("kind.with_clip"),
             ShotKind::Video => say!("kind.video"),
         };
-        let label = [Some(what), Some(&moment_label(self.taken)), note]
+        let label = [Some(what.to_owned()), Some(moment_label(self.taken)), note]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -120,7 +130,7 @@ impl Tiled for Shot {
                     .child(icon.draw(12.0).color(p.on_accent))
             }));
         let element = match &self.state {
-            ShotState::Failed(reason) => element.help(sentence(reason)),
+            ShotState::Failed(problem) => element.help(words(problem)),
             ShotState::New | ShotState::Known | ShotState::Waiting | ShotState::Copied => element,
         };
         if can_be_copied {
@@ -336,7 +346,7 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
                 total = number(*total)
             ),
         ),
-        Stage::Failed(reason) => {
+        Stage::Failed(problem) => {
             let again = source.clone();
             let mut sources = s.importing.sources.iter();
             let action = if sources.any(|other| other.device == source.device) {
@@ -351,7 +361,7 @@ fn before_ready(s: &State, p: &Palette, source: &Source) -> El {
                 )
                 .on_press(|s: &mut State, tx: &mut Tx| s.go_to(Route::Connect, tx))
             };
-            message(p, Icon::Warning, say!("import.stopped"), &sentence(reason))
+            message(p, Icon::Warning, say!("import.stopped"), &words(problem))
                 .child(action.mt(12.0))
         }
     }

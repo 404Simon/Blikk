@@ -10,10 +10,11 @@ use blikk_core::item::{
     Album, Drive, Inspection, ItemId, Library, LibraryId, Place, Presence, Progress,
 };
 use blikk_core::paths::Paths;
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Event, Frame, Opened, Request, Response, Snapshot};
 use blikk_core::timeline::{Change, Timeline};
 use blikk_import::phone::Connected;
-use blikk_import::process::Address;
+use blikk_import::process::{Address, Failure};
 use blikk_library::class::Class;
 use blikk_library::reconcile::{Known, Plan};
 use blikk_library::scope::Scopes;
@@ -38,34 +39,65 @@ pub(crate) enum Error {
     Store(#[from] store::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("this folder is already part of the library \"{0}\"")]
+    #[error("the folder is already part of the library \"{0}\"")]
     Overlaps(String),
-    #[error("Blikk keeps its own files in this folder, choose another one")]
+    #[error("Blikk keeps its own files in this folder")]
     OwnFolder,
-    #[error("give it a name first")]
+    #[error("the name is empty")]
     NoName,
-    #[error("this photo is gone")]
+    #[error("the photo is gone")]
     Gone,
-    #[error("this device is not connected")]
+    #[error("the device is not connected")]
     Disconnected,
-    #[error("connect the drive to open this photo")]
+    #[error("the drive of the photo is not connected")]
     Offline,
-    #[error("connect the drive of this library first")]
+    #[error("the library is not connected")]
     LibraryOffline,
-    #[error("the folder of this library is empty, connect the drive its photos are on")]
+    #[error("the folder of the library is empty")]
     LibraryEmpty,
-    #[error("wait until the import from {0} is finished")]
+    #[error("the import from {0} is not finished")]
     Importing(String),
     #[error("there is no open import")]
     NoImport,
-    #[error("the library has no space for this, {0} MB are missing")]
+    #[error("the library has no space for this, {0} bytes are missing")]
     Full(u64),
     #[error(transparent)]
     BadFolder(#[from] BadFolder),
     #[error(transparent)]
     Drive(#[from] drives::Error),
+    #[error(transparent)]
+    Device(#[from] Failure),
     #[error("{0}")]
     Unreadable(String),
+}
+
+impl Error {
+    pub(crate) fn problem(&self) -> Problem {
+        match self {
+            Self::Store(_) => Problem::Unexpected,
+            Self::Io(_) | Self::Unreadable(_) => Problem::Unreadable,
+            Self::Overlaps(library) => Problem::FolderInLibrary {
+                library: library.clone(),
+            },
+            Self::OwnFolder => Problem::OwnFolder,
+            Self::NoName => Problem::NoName,
+            Self::Gone => Problem::PhotoGone,
+            Self::Disconnected
+            | Self::Drive(drives::Error::Gone)
+            | Self::Device(Failure::Disconnected) => Problem::Disconnected,
+            Self::Offline => Problem::PhotoOffline,
+            Self::LibraryOffline => Problem::LibraryOffline,
+            Self::LibraryEmpty => Problem::LibraryEmpty,
+            Self::Importing(device) => Problem::Importing {
+                device: device.clone(),
+            },
+            Self::NoImport | Self::Device(Failure::Cancelled) => Problem::NoImport,
+            Self::Full(bytes) => Problem::MissingSpace { bytes: *bytes },
+            Self::BadFolder(folder) => (*folder).into(),
+            Self::Drive(drives::Error::Bus(_)) => Problem::DriveClosed,
+            Self::Device(Failure::Broken(fault) | Failure::Skipped(fault)) => fault.problem.clone(),
+        }
+    }
 }
 
 pub(crate) struct Hub {

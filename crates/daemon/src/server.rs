@@ -92,7 +92,10 @@ fn converse(hub: Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::Re
         let replies = replies.clone();
         let takes_long = takes_long(&request);
         let reply = move || {
-            let answer = Hub::answer(guest.hub(), request).map_err(|error| error.to_string());
+            let answer = Hub::answer(guest.hub(), request).map_err(|error| {
+                tracing::warn!("could not do what the app asked for: {error}");
+                error.problem()
+            });
             drop(replies.send(Frame::Reply { id, answer }));
         };
         if takes_long {

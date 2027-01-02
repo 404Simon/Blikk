@@ -11,8 +11,9 @@ use rune::Tx;
 use crate::dialogs::Dialog;
 use crate::icons::Icon;
 use crate::pictures::{Picture, Pictures};
+use crate::problems::words;
 use crate::selection::Selection;
-use crate::state::{Route, State, sentence};
+use crate::state::{Route, State};
 use crate::texts::{number, say, say_count};
 
 const PREVIEWS_AT_ONCE: usize = 24;
@@ -190,7 +191,7 @@ impl State {
             }
             s.importing.opening = None;
             if let Err(error) = answer {
-                s.toast(sentence(&error), tx);
+                s.toast(words(&error), tx);
             }
             s.leave_closed_import(tx);
         });
@@ -219,9 +220,9 @@ impl State {
     fn tell_how_it_ended(&mut self, import: &Import, tx: &mut Tx) {
         let name = &import.source.name;
         match &import.stage {
-            Stage::Failed(reason) => {
+            Stage::Failed(problem) => {
                 self.toast(
-                    say!("import.stopped_why", device = name, reason = reason),
+                    say!("import.stopped_why", device = name, reason = words(problem)),
                     tx,
                 );
             }

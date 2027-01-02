@@ -480,8 +480,7 @@ fn a_drive_is_never_imported_into_a_library_on_it() {
             library: root.join(library),
         };
         let refused = Remote::open(ours.try_clone().unwrap(), ours, &opening);
-        let reason = Error::Overlapping.to_string();
-        assert_eq!(refused.err(), Some(Failure::Broken(reason)));
+        assert_eq!(refused.err(), Some(Failure::from(&Error::Overlapping)));
         importer.join().unwrap().unwrap();
         assert!(!root.join(library).join(UNFINISHED).exists());
     }

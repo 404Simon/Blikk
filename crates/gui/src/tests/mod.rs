@@ -3,6 +3,7 @@ mod importing;
 mod viewer;
 
 use blikk_core::item::{AlbumId, Drive, Item, ItemId, Presence, Progress, Thumbnail};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Event, Request, Response, Snapshot};
 use blikk_core::timeline::Change;
 use rune::{Key, Mods, PhysicalInput};
@@ -137,7 +138,7 @@ fn a_photo_that_cannot_be_opened_says_why() {
 
     bench.click("photo-1");
     bench.request();
-    bench.answer(Err("connect the drive to open this photo".to_owned()));
+    bench.answer(Err(Problem::PhotoOffline));
 
     assert!(bench.shows("Connect the drive to open this photo"));
 }

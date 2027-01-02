@@ -7,6 +7,7 @@ use std::fs;
 use std::thread;
 
 use blikk_core::item::{ItemId, Presence, Thumbnail};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Request, Response};
 
 use crate::bench::{Bench, wait_until};
@@ -158,7 +159,7 @@ fn a_library_that_disappears_keeps_its_items_and_comes_back() {
     assert_eq!(view.items().len(), 1);
     assert_eq!(
         view.ask(Request::Open(id)).unwrap_err(),
-        "connect the drive to open this photo"
+        Problem::PhotoOffline
     );
 
     fs::rename(&elsewhere, bench.pictures()).unwrap();
@@ -211,10 +212,7 @@ fn blikk_does_not_take_its_own_files_for_photos() {
             name: "Cache".to_owned(),
             folder,
         };
-        assert_eq!(
-            view.ask(request).unwrap_err(),
-            "Blikk keeps its own files in this folder, choose another one"
-        );
+        assert_eq!(view.ask(request).unwrap_err(), Problem::OwnFolder);
     }
 }
 
@@ -249,7 +247,9 @@ fn a_folder_cannot_be_added_twice() {
 
     assert_eq!(
         view.ask(request).unwrap_err(),
-        "this folder is already part of the library \"Pictures\""
+        Problem::FolderInLibrary {
+            library: "Pictures".to_owned()
+        }
     );
 }
 

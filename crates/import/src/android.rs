@@ -53,7 +53,7 @@ impl From<MtpDeviceInfo> for Connected {
             device: Device::Android {
                 id: format!("{:04x}:{serial}", device.vendor_id),
             },
-            name: name.unwrap_or_else(|| "Phone".to_owned()),
+            name: name.unwrap_or_else(|| "Android".to_owned()),
             address: Address::Android { location },
         }
     }

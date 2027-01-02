@@ -14,8 +14,10 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use blikk_core::client::Answer;
 use blikk_core::import::{AlbumChoice, Device, Folder, ShotState, Stage};
 use blikk_core::item::{Album, LibraryId, Thumbnail};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Request, Response};
 
 use crate::bench::{Bench, View, photo, wait_until};
@@ -88,7 +90,7 @@ impl Desk {
         self.open();
     }
 
-    fn copy(&self, folder: Option<&str>, album: Option<AlbumChoice>) -> Result<Response, String> {
+    fn copy(&self, folder: Option<&str>, album: Option<AlbumChoice>) -> Answer {
         let copy = Copy {
             shots: self.view.shots.iter().map(|shot| shot.id).collect(),
             folder: folder.map(|folder| Folder::try_from(PathBuf::from(folder)).unwrap()),
@@ -360,7 +362,7 @@ fn nothing_is_imported_into_a_folder_that_lost_its_photos() {
     fs::remove_file(pictures.join("IMG_5.jpg")).unwrap();
 
     let refused = desk.view.ask(open(desk.library, "card"));
-    assert!(refused.unwrap_err().contains("is empty"));
+    assert_eq!(refused, Err(Problem::LibraryEmpty));
     assert!(desk.added().is_empty());
 }
 
@@ -470,12 +472,9 @@ fn an_unplugged_card_ends_the_import_and_keeps_the_choices() {
     desk.computer.unplug("card");
 
     desk.view.wait_until("losing the card", |view| {
-        stage(view) == Some(&Stage::Failed("CANON was disconnected".to_owned()))
+        stage(view) == Some(&Stage::Failed(Problem::Disconnected))
     });
-    assert_eq!(
-        desk.copy(None, None),
-        Err("there is no open import".to_owned())
-    );
+    assert_eq!(desk.copy(None, None), Err(Problem::NoImport));
 }
 
 #[test]

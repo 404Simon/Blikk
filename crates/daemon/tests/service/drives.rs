@@ -2,6 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use blikk_core::item::{Drive, Place};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Request, Response};
 use blikk_library::store::Store;
 
@@ -65,7 +66,7 @@ fn a_new_drive_is_offered_opened_and_ignored_for_good() {
     let gone = view.ask(Request::OpenDrive {
         volume: volume.clone(),
     });
-    assert_eq!(gone.unwrap_err(), "this drive is not connected");
+    assert_eq!(gone, Err(Problem::Disconnected));
 
     view.ask(Request::IgnoreDrive { volume }).unwrap();
     bench.kill_and_restart();

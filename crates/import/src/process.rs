@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::frame;
+use blikk_core::problem::Problem;
 use crossbeam_channel::{Receiver, unbounded};
 use landlock::RulesetStatus;
 use serde::{Deserialize, Serialize};
@@ -73,22 +74,54 @@ pub enum Failure {
     Cancelled,
     #[error("the device was disconnected")]
     Disconnected,
-    #[error("{0}")]
-    Broken(String),
-    #[error("{0}")]
-    Skipped(String),
+    #[error(transparent)]
+    Broken(Fault),
+    #[error(transparent)]
+    Skipped(Fault),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("{detail}")]
+pub struct Fault {
+    pub problem: Problem,
+    pub detail: String,
+}
+
+impl Failure {
+    pub fn unexpected(detail: impl Into<String>) -> Self {
+        Self::Broken(Fault {
+            problem: Problem::Unexpected,
+            detail: detail.into(),
+        })
+    }
 }
 
 impl From<&Error> for Failure {
     fn from(error: &Error) -> Self {
-        if matches!(error, Error::Cancelled) {
-            Self::Cancelled
-        } else if matches!(error, Error::Disconnected) {
-            Self::Disconnected
-        } else if error.ends_the_import() {
-            Self::Broken(error.to_string())
+        let problem = match error {
+            Error::Cancelled => return Self::Cancelled,
+            Error::Disconnected => return Self::Disconnected,
+            Error::InUse => Problem::InUse,
+            Error::Forbidden => Problem::Forbidden,
+            Error::Untrusted => Problem::Untrusted,
+            Error::Unresponsive => Problem::Unresponsive,
+            Error::Unreadable(_) => Problem::Unreadable,
+            Error::Changed => Problem::Changed,
+            Error::Damaged => Problem::Damaged,
+            Error::Raced => Problem::Raced,
+            Error::Overlapping => Problem::LibraryOnDevice,
+            Error::Busy => Problem::Busy,
+            Error::Full => Problem::Full,
+            Error::Unwritable(_) => Problem::Unwritable,
+        };
+        let fault = Fault {
+            problem,
+            detail: error.to_string(),
+        };
+        if error.ends_the_import() {
+            Self::Broken(fault)
         } else {
-            Self::Skipped(error.to_string())
+            Self::Skipped(fault)
         }
     }
 }
@@ -384,7 +417,7 @@ impl<R: Read, W: Write> Remote<R, W> {
 }
 
 fn stopped(error: &io::Error) -> Failure {
-    Failure::Broken(format!("the import stopped unexpectedly: {error}"))
+    Failure::unexpected(format!("the import process stopped: {error}"))
 }
 
 fn unexpected() -> Failure {

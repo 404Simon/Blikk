@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use blikk_core::item::{Item, ItemId, Kind, Size};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Opened, Request, Response};
 use rune::{
     Color, Cursor, Drag, El, Live, MagnifyEvent, Phase, Player, PlayerState, PointerEvent,
@@ -16,7 +17,8 @@ use crate::dialogs;
 use crate::icons::Icon;
 use crate::numbers::{bytes_label, narrow};
 use crate::pictures::Picture;
-use crate::state::{State, sentence};
+use crate::problems::words;
+use crate::state::State;
 use crate::texts::say;
 use crate::theme::{self, CONTROL, Palette};
 use crate::widgets::{enabled, icon_button, pressable};
@@ -64,7 +66,7 @@ impl Sound {
 
 pub(crate) struct Viewer {
     pub(crate) item: ItemId,
-    opened: HashMap<ItemId, Result<Opened, String>>,
+    opened: HashMap<ItemId, Result<Opened, Problem>>,
     pub(crate) camera: Camera,
     dragged: [f32; 2],
     scale: Live<f32>,
@@ -280,7 +282,7 @@ impl State {
         }
     }
 
-    fn opened(&mut self, item: ItemId, opened: Result<Opened, String>, pixels: [f32; 2]) {
+    fn opened(&mut self, item: ItemId, opened: Result<Opened, Problem>, pixels: [f32; 2]) {
         let is_video = self
             .position(item)
             .and_then(|index| self.shown.get(index))
@@ -399,25 +401,25 @@ pub(crate) fn view(s: &State, viewer: &Viewer, width: f32, height: f32) -> El {
     root.child(stage).children(controls).children(info)
 }
 
-fn failure(s: &State, viewer: &Viewer, opened: Option<&Result<Opened, String>>) -> Option<String> {
+fn failure(s: &State, viewer: &Viewer, opened: Option<&Result<Opened, Problem>>) -> Option<String> {
     let opened = match opened? {
         Ok(opened) => opened,
-        Err(error) => return Some(error.clone()),
+        Err(error) => return Some(words(error)),
     };
     if let Some(clip) = &viewer.clip
-        && let PlayerState::Failed(error) = clip.player.state()
+        && let PlayerState::Failed(_) = clip.player.state()
     {
-        return Some(error);
+        return Some(say!("problem.video").to_owned());
     }
     let is_unreadable = s.pictures.as_ref()?.is_unreadable(&opened.display);
-    is_unreadable.then(|| "this photo cannot be read".to_owned())
+    is_unreadable.then(|| words(&Problem::Unreadable))
 }
 
 fn stage(
     s: &State,
     viewer: &Viewer,
     item: &Item,
-    opened: Option<&Result<Opened, String>>,
+    opened: Option<&Result<Opened, Problem>>,
     width: f32,
     height: f32,
 ) -> El {
@@ -509,7 +511,7 @@ fn stage(
                 .live_offset(&viewer.offset)
                 .children(layers),
         )
-        .children(failure(s, viewer, opened).map(|error| problem(&sentence(&error))))
+        .children(failure(s, viewer, opened).map(|error| problem(&error)))
 }
 
 fn problem(message: &str) -> El {
@@ -814,8 +816,8 @@ fn info(item: &Item, opened: Option<&Opened>, height: f32) -> El {
             )
             .self_start()
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                if let Err(error) = tx.reveal_path(&path) {
-                    s.toast(error.to_string(), tx);
+                if tx.reveal_path(&path).is_err() {
+                    s.toast(say!("problem.reveal"), tx);
                 }
             }),
         ]

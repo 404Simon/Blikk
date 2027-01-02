@@ -16,13 +16,13 @@ pub enum Error {
     Cancelled,
     #[error("the device was disconnected")]
     Disconnected,
-    #[error("another program is using it, close it there first")]
+    #[error("another program is using the device")]
     InUse,
-    #[error("this computer does not let Blikk use it")]
+    #[error("the computer does not let Blikk use the device")]
     Forbidden,
-    #[error("the phone was not allowed to trust this computer, connect it again to be asked")]
+    #[error("the phone does not trust this computer")]
     Untrusted,
-    #[error("the device stopped answering, disconnect it and try again")]
+    #[error("the device stopped answering")]
     Unresponsive,
     #[error("could not read it: {0}")]
     Unreadable(String),
@@ -32,7 +32,7 @@ pub enum Error {
     Damaged,
     #[error("another program wrote a file with the same name")]
     Raced,
-    #[error("the library is on this drive too, choose another library")]
+    #[error("the library is on this drive too")]
     Overlapping,
     #[error("another import into this library is running")]
     Busy,

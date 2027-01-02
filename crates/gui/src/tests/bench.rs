@@ -15,6 +15,7 @@ use blikk_core::item::{
     Thumbnail,
 };
 use blikk_core::paths::Paths;
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Envelope, Event, Frame, Hello, Opened, Request, Response, Snapshot};
 use gstreamer::prelude::*;
 use image::{Rgb, RgbImage};
@@ -205,7 +206,7 @@ impl Bench {
         requests.map(|envelope| envelope.request).collect()
     }
 
-    pub(super) fn answer(&mut self, answer: Result<Response, String>) {
+    pub(super) fn answer(&mut self, answer: Result<Response, Problem>) {
         let id = self.answered;
         frame::write(&mut self.service, &Frame::Reply { id, answer }).unwrap();
         let drives = self.rt.state.new_drives.clone();

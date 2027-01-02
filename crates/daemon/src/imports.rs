@@ -15,9 +15,10 @@ use blikk_core::import::{
     AlbumChoice, Copying, Device, Import, LeftOut, Shot, ShotId, ShotState, Source, Stage,
 };
 use blikk_core::item::{LibraryId, LocalTime};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Event};
 use blikk_import::excerpt::Excerpt;
-use blikk_import::process::{self, Address, Failure, Opening, Remote};
+use blikk_import::process::{self, Address, Failure, Fault, Opening, Remote};
 use blikk_import::shelf::Placing;
 use blikk_import::source::{Obstacle, SourceFile};
 use blikk_library::class::Class;
@@ -41,7 +42,6 @@ use crate::worker::{Outcome, Task};
 const GRACE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(5);
 const COMPARED_AT_ONCE: usize = 64;
-const MEGABYTE: u64 = 1_000_000;
 
 type Importer = Remote<BufReader<ChildStdout>, BufWriter<ChildStdin>>;
 
@@ -77,7 +77,7 @@ enum Step {
 enum End {
     Left,
     Disconnected,
-    Broken(String),
+    Broken(Fault),
 }
 
 impl From<Failure> for End {
@@ -85,32 +85,35 @@ impl From<Failure> for End {
         match failure {
             Failure::Cancelled => Self::Left,
             Failure::Disconnected => Self::Disconnected,
-            Failure::Broken(reason) | Failure::Skipped(reason) => Self::Broken(reason),
+            Failure::Broken(fault) | Failure::Skipped(fault) => Self::Broken(fault),
         }
     }
 }
 
 impl From<Error> for End {
     fn from(error: Error) -> Self {
-        Self::Broken(error.to_string())
+        Self::Broken(Fault {
+            problem: error.problem(),
+            detail: error.to_string(),
+        })
     }
 }
 
 impl From<io::Error> for End {
     fn from(error: io::Error) -> Self {
-        Self::Broken(error.to_string())
+        Error::from(error).into()
     }
 }
 
 impl From<drives::Error> for End {
     fn from(error: drives::Error) -> Self {
-        Self::Broken(error.to_string())
+        Error::from(error).into()
     }
 }
 
 impl From<blikk_library::store::Error> for End {
     fn from(error: blikk_library::store::Error) -> Self {
-        Self::Broken(error.to_string())
+        Error::from(error).into()
     }
 }
 
@@ -140,7 +143,7 @@ impl Session {
 
     fn start(self: &Arc<Self>, hub: &Hub, address: Address) -> Result<Importer, End> {
         let mut importer = hub.launcher.start(helper(process::COMMAND))?;
-        let missing = || End::Broken("the import has no pipe".to_owned());
+        let missing = || End::from(Failure::unexpected("the import has no pipe"));
         let orders = BufWriter::new(importer.stdin.take().ok_or_else(missing)?);
         let reports = BufReader::new(importer.stdout.take().ok_or_else(missing)?);
         *self.importer() = Some(importer);
@@ -344,11 +347,11 @@ impl Session {
                     .finish_shot(self, stops, shot, after, ShotState::Copied);
                 Ok(())
             }
-            Err(Failure::Skipped(reason)) if self.is_still_at(hub, &listed.address) => {
-                tracing::warn!("could not import {}: {reason}", queued.path.display());
+            Err(Failure::Skipped(fault)) if self.is_still_at(hub, &listed.address) => {
+                tracing::warn!("could not import {}: {fault}", queued.path.display());
                 let mut state = hub.state();
                 state.store.dequeue(queued)?;
-                state.finish_shot(self, stops, shot, after, ShotState::Failed(reason));
+                state.finish_shot(self, stops, shot, after, ShotState::Failed(fault.problem));
                 Ok(())
             }
             Err(Failure::Skipped(_)) => Err(End::Disconnected),
@@ -386,7 +389,7 @@ impl Session {
             .iter()
             .map(|fetched| Fingerprint::of_file(&File::open(fetched)?))
             .collect::<io::Result<Vec<_>>>()
-            .map_err(|error| Failure::Broken(error.to_string()))?;
+            .map_err(|error| Failure::unexpected(error.to_string()))?;
         let placing = files
             .iter()
             .zip(fetched)
@@ -625,7 +628,7 @@ impl Hub {
         fingerprint: Fingerprint,
     ) -> Result<Vec<PathBuf>, Failure> {
         let twins = self.state().store.twins(library, bytes, fingerprint);
-        twins.map_err(|error| Failure::Broken(format!("could not look for copies: {error}")))
+        twins.map_err(|error| Failure::unexpected(format!("could not look for copies: {error}")))
     }
 
     fn record(&self, session: &Session, queued: &Queued, copies: &[Copied]) -> Result<(), End> {
@@ -637,7 +640,7 @@ impl Hub {
         let is_added = |copy: &&Copied| added.iter().any(|found| found.path == copy.file);
         if let Some(lost) = copies.iter().find(|copy| !is_added(copy)) {
             let reason = format!("{} disappeared from the library", lost.file.display());
-            return Err(End::Broken(reason));
+            return Err(Failure::unexpected(reason).into());
         }
         let mut state = self.state();
         let change = state
@@ -689,7 +692,7 @@ impl Hub {
         }
         session.wake();
         let content = fetched.recv().map_err(|_closed| Error::NoImport)?;
-        content.map_err(|failure| Error::Unreadable(failure.to_string()))
+        Ok(content?)
     }
 
     pub(crate) fn copy(&self, copy: Copy) -> Result<(), Error> {
@@ -720,7 +723,7 @@ impl Hub {
         needed += copying.total_bytes.saturating_sub(copying.done_bytes);
         let missing = needed.saturating_sub(free);
         if missing > 0 {
-            return Err(Error::Full(missing.div_ceil(MEGABYTE)));
+            return Err(Error::Full(missing));
         }
         let folder = copy.folder.map(PathBuf::from);
         state
@@ -832,17 +835,20 @@ impl State {
             return;
         };
         import.copying = None;
-        let reason = match end {
+        let fault = match end {
             End::Left => {
                 import.stage = Stage::Closed;
                 let is_worth_telling = import.copied + import.failed > 0;
                 return self.set_import(is_worth_telling.then_some(import));
             }
-            End::Disconnected => format!("{} was disconnected", import.source.name),
-            End::Broken(reason) => reason,
+            End::Disconnected => Fault {
+                problem: Problem::Disconnected,
+                detail: "it was disconnected".to_owned(),
+            },
+            End::Broken(fault) => fault,
         };
-        tracing::warn!("the import from {} ended: {reason}", import.source.name);
-        import.stage = Stage::Failed(reason);
+        tracing::warn!("the import from {} ended: {fault}", import.source.name);
+        import.stage = Stage::Failed(fault.problem);
         self.set_import(Some(import));
     }
 

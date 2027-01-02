@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use blikk_core::import::{Device, Folder, ShotKind, ShotState, Stage};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Request, Response};
 use blikk_import::emulator::iphone::{Iphone, NAME, Trust};
 
@@ -118,7 +119,7 @@ fn an_iphone_that_is_back_at_once_starts_a_new_import() {
 
     desk.phone.unplug();
     desk.phone.plug_in();
-    desk.wait_for(&Stage::Failed(format!("{NAME} was disconnected")));
+    desk.wait_for(&Stage::Failed(Problem::Disconnected));
     desk.view
         .wait_until("seeing the iPhone again", |view| !view.sources.is_empty());
     desk.open();
@@ -143,7 +144,7 @@ fn an_iphone_that_is_unplugged_while_it_copies_continues_later() {
         view.import.as_ref().is_some_and(|import| import.copied > 0)
     });
     desk.phone.unplug();
-    desk.wait_for(&Stage::Failed(format!("{NAME} was disconnected")));
+    desk.wait_for(&Stage::Failed(Problem::Disconnected));
     let trip = desk.bench.pictures().join("Trip");
     let copied: Vec<_> = fs::read_dir(trip)
         .unwrap()
@@ -180,8 +181,7 @@ fn an_iphone_that_does_not_trust_ends_the_import_until_it_is_asked_again() {
     desk.open();
     desk.wait_for(&Stage::Locked);
     desk.phone.answer(Trust::Denied);
-    let reason = "the phone was not allowed to trust this computer, connect it again to be asked";
-    desk.wait_for(&Stage::Failed(reason.to_owned()));
+    desk.wait_for(&Stage::Failed(Problem::Untrusted));
     desk.phone.answer(Trust::Asked);
     desk.open();
     desk.wait_for(&Stage::Locked);

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use blikk_core::import::{Device, Folder, ShotId, ShotKind, ShotState, Stage};
 use blikk_core::item::LibraryId;
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Request, Response};
 use gstreamer::prelude::*;
 
@@ -186,12 +187,12 @@ fn an_unplugged_phone_ends_the_import_until_it_is_back() {
     fs::rename(desk.bench.phone(), &away).unwrap();
 
     desk.view.wait_until("ending the import", |view| {
-        stage(view) == Some(&Stage::Failed("Pixel 8 was disconnected".to_owned()))
+        stage(view) == Some(&Stage::Failed(Problem::Disconnected))
     });
     assert_eq!(desk.view.sources.len(), 0);
     assert_eq!(
         desk.view.ask(Request::Preview(ShotId(0))),
-        Err("there is no open import".to_owned())
+        Err(Problem::NoImport)
     );
 
     fs::rename(away, desk.bench.phone()).unwrap();

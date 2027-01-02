@@ -5,6 +5,7 @@ use blikk_core::import::{
     Source, Stage,
 };
 use blikk_core::item::{AlbumId, LibraryId, LocalTime, Presence};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Copy, Event, Request, Response, Snapshot};
 use rune::{FileDialogKind, Key, Mods};
 
@@ -52,7 +53,7 @@ fn shots() -> Vec<Shot> {
         shot(6, ShotState::Known),
         shot(7, ShotState::Waiting),
         shot(8, ShotState::Copied),
-        shot(9, ShotState::Failed("the file cannot be read".to_owned())),
+        shot(9, ShotState::Failed(Problem::Unreadable)),
     ]);
     shots
 }
@@ -220,8 +221,9 @@ fn every_step_of_an_import_is_accessible_and_fits_the_window() {
         }
         bench.tell(Event::Shots(Vec::new()));
         check(&bench, "nothing new");
-        let reason = "CANON was disconnected".to_owned();
-        bench.tell(Event::Import(Some(import(Stage::Failed(reason)))));
+        bench.tell(Event::Import(Some(import(Stage::Failed(
+            Problem::Disconnected,
+        )))));
         check(&bench, "failed");
     });
     assert!(problems.is_empty(), "{problems:#?}");
@@ -305,7 +307,7 @@ fn a_device_does_not_interrupt_another_page() {
 #[test]
 fn an_import_goes_on_when_its_device_is_back() {
     let mut bench = listed();
-    let lost = Stage::Failed("CANON was disconnected".to_owned());
+    let lost = Stage::Failed(Problem::Disconnected);
     bench.tell(Event::Sources(Vec::new()));
     bench.tell(Event::Import(Some(import(lost))));
     assert!(bench.has("connect-again") && !bench.has("try-again"));
@@ -348,10 +350,10 @@ fn an_import_that_cannot_be_opened_leads_back() {
     let mut bench = Bench::new(USUAL, with_camera());
     bench.click("go-source-0");
     order(&mut bench);
-    bench.answer(Err("connect the drive first".to_owned()));
+    bench.answer(Err(Problem::LibraryOffline));
 
     assert_eq!(bench.rt.state.route, Route::Photos);
-    assert!(bench.shows("Connect the drive first"));
+    assert!(bench.shows("Connect the drive of this library first"));
 }
 
 #[test]
@@ -402,10 +404,7 @@ fn what_was_imported_makes_room_for_what_is_still_missing() {
 #[test]
 fn a_shot_that_was_not_copied_comes_back() {
     let mut bench = listed();
-    for state in [
-        ShotState::New,
-        ShotState::Failed("it is damaged".to_owned()),
-    ] {
+    for state in [ShotState::New, ShotState::Failed(Problem::Damaged)] {
         bench.tell(Event::ShotStates(vec![(ShotId(3), ShotState::Waiting)]));
         assert!(!bench.has("shot-3"));
         bench.tell(Event::ShotStates(vec![(ShotId(3), state)]));
@@ -456,7 +455,7 @@ fn a_refused_or_cancelled_folder_changes_nothing() {
     bench.click("import-all");
     bench.click("one-folder");
     choose_folder(&mut bench, "../elsewhere");
-    bench.answer(Err("this folder is not in the library".to_owned()));
+    bench.answer(Err(Problem::FolderOutside));
     assert!(bench.shows("This folder is not in the library"));
 
     bench.click("one-folder");
@@ -558,12 +557,13 @@ fn an_interrupted_import_is_continued_or_discarded() {
 fn an_unplugged_camera_closes_the_dialog_and_can_be_tried_again() {
     let mut bench = listed();
     bench.click("import-all");
-    let reason = "CANON was disconnected".to_owned();
-    bench.tell(Event::Import(Some(import(Stage::Failed(reason)))));
+    bench.tell(Event::Import(Some(import(Stage::Failed(
+        Problem::Disconnected,
+    )))));
     bench.tell(Event::Shots(Vec::new()));
     assert!(!bench.has("import-form"));
     assert!(!bench.has("selection-bar"));
-    assert!(bench.shows("CANON was disconnected"));
+    assert!(bench.shows("The device is not connected"));
 
     bench.click("try-again");
     assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
@@ -614,11 +614,11 @@ fn only_the_newest_opening_counts() {
     bench.click("go-source-0");
     assert!(matches!(order(&mut bench), Request::OpenImport { .. }));
     bench.click("go-source-1");
-    bench.answer(Err("connect the drive first".to_owned()));
+    bench.answer(Err(Problem::LibraryOffline));
 
     assert_eq!(bench.rt.state.route, Route::Import);
     assert!(bench.shows("Connecting to SANDISK"));
-    assert!(!bench.shows("Connect the drive first"));
+    assert!(!bench.shows("Connect the drive of this library first"));
 }
 
 #[test]
@@ -630,8 +630,8 @@ fn a_refused_import_keeps_every_choice() {
     bench.answer(Ok(Response::FolderChosen(chosen_folder("Cat"))));
     bench.click("confirm");
     let first = copy_of(&mut bench);
-    bench.answer(Err("the drive is full".to_owned()));
-    assert!(bench.shows("The drive is full"));
+    bench.answer(Err(Problem::MissingSpace { bytes: 5_000_000 }));
+    assert!(bench.shows("no space for this, 5.0 MB are missing"));
     assert!(bench.shows("Library 1/Cat"));
 
     bench.click("confirm");
@@ -645,7 +645,7 @@ fn a_refused_import_is_not_offered_for_another_listing() {
     bench.click("confirm");
     copy_of(&mut bench);
     bench.tell(Event::Shots(shots()));
-    bench.answer(Err("the import was closed".to_owned()));
+    bench.answer(Err(Problem::NoImport));
     assert!(!bench.has("import-form"));
 }
 
@@ -716,10 +716,7 @@ fn files_blikk_cannot_open_are_never_called_imported() {
 #[test]
 fn an_interrupted_import_waits_for_its_device() {
     let mut bench = listed();
-    for stage in [
-        Stage::Connecting,
-        Stage::Failed("CANON was disconnected".to_owned()),
-    ] {
+    for stage in [Stage::Connecting, Stage::Failed(Problem::Disconnected)] {
         bench.tell(Event::Import(Some(Import {
             left_over: 4,
             ..import(stage)
@@ -805,6 +802,6 @@ fn previews_are_asked_for_a_few_at_once() {
             .iter()
             .all(|request| matches!(request, Request::Preview(_)))
     );
-    bench.answer(Err("the file cannot be read".to_owned()));
+    bench.answer(Err(Problem::Unreadable));
     assert_eq!(bench.waiting_requests().len(), 1);
 }

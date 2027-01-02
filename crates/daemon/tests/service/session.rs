@@ -18,7 +18,7 @@ use blikk_core::import::{
 use blikk_core::item::{LibraryId, LocalTime, Thumbnail};
 use blikk_core::protocol::{Copy, Request, Response};
 use blikk_import::emulator::android::SILENT;
-use blikk_import::emulator::iphone::{Iphone, NAME, Trust};
+use blikk_import::emulator::iphone::{Iphone, Trust};
 use blikk_import::shelf::UNFINISHED;
 
 use crate::bench::{Bench, View, photo, wait_until};
@@ -195,7 +195,7 @@ impl<'a> Session<'a> {
             match self.view.ask(Request::Preview(*id)) {
                 Ok(Response::Previewed(file)) => drop(image::open(file).unwrap()),
                 Ok(other) => panic!("{other:?}"),
-                Err(reason) => failures.push(format!("{:?}: {reason}", self.shot(*id).kind)),
+                Err(reason) => failures.push(format!("{:?}: {reason:?}", self.shot(*id).kind)),
             }
             slowest = slowest.max(asked.elapsed());
         }
@@ -303,7 +303,7 @@ impl<'a> Session<'a> {
         self.view.wait_until("losing the phone", |view| {
             view.sources.is_empty() && reason(view).is_some()
         });
-        let words = format!("The import ended: {}", reason(&self.view).unwrap());
+        let words = format!("The import ended: {:?}", reason(&self.view).unwrap());
         self.owner.tell(&words);
         let unfinished = self.bench.pictures().join(UNFINISHED);
         wait_until("removing the unfinished copy", || {
@@ -406,7 +406,7 @@ fn fill(camera: &Path) {
     }
 }
 
-fn assert_has_worked(told: &[String], name: &str) {
+fn assert_has_worked(told: &[String]) {
     let has = |words: &str| told.iter().any(|told| told.contains(words));
     assert!(
         has("12 photos, 0 photos with a clip, 12 videos"),
@@ -414,8 +414,7 @@ fn assert_has_worked(told: &[String], name: &str) {
     );
     assert!(has("Copied and verified 16 items"), "{told:#?}");
     assert!(has("The library shows 8 of 16 copies"), "{told:#?}");
-    let reason = format!("The import ended: {name} was disconnected");
-    assert!(has(&reason), "{told:#?}");
+    assert!(has("The import ended: Disconnected"), "{told:#?}");
     assert!(has("Everything worked"), "{told:#?}");
 }
 
@@ -437,7 +436,7 @@ fn a_session_with_an_emulated_iphone_works() {
         told: Vec::new(),
     };
     Session::start(&bench, Duration::from_secs(20), &mut owner).run();
-    assert_has_worked(&owner.told, NAME);
+    assert_has_worked(&owner.told);
     assert!(!phone.unwrap().has_been_changed());
 }
 
@@ -467,7 +466,7 @@ fn a_session_with_an_emulated_android_phone_works() {
         told: Vec::new(),
     };
     Session::start(&bench, Duration::from_secs(20), &mut owner).run();
-    assert_has_worked(&owner.told, "Pixel 8");
+    assert_has_worked(&owner.told);
     assert!(!silent.exists());
 }
 

@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use blikk_core::client::{Answer, Client, Listener};
 use blikk_core::paths::Paths;
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Event, Request};
 use rune::{AppHandle, Tx};
 
+use crate::problems::words;
 use crate::state::State;
 
 const RETRY_AFTER: Duration = Duration::from_secs(1);
@@ -37,7 +39,7 @@ impl Link {
         };
         match &self.client {
             Some(client) => client.send(request, forward),
-            None => forward(Err("The Blikk service is not running".to_owned())),
+            None => forward(Err(Problem::NoService)),
         }
     }
 
@@ -88,9 +90,8 @@ pub(crate) fn follow(paths: Paths, service: PathBuf, handle: AppHandle<State>) {
                     is_lost.recv().unwrap_or_default();
                     handle.update(|state, _| state.link.lost());
                 }
-                Err(error) => {
-                    let message = format!("The Blikk service did not start: {error}");
-                    handle.update(move |state, tx| state.toast(message, tx));
+                Err(_unreachable) => {
+                    handle.update(|state, tx| state.toast(words(&Problem::NoService), tx));
                 }
             }
             thread::sleep(RETRY_AFTER);

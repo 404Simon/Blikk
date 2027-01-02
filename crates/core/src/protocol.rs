@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::import::{AlbumChoice, Device, Folder, Import, Shot, ShotId, ShotState, Source};
 use crate::item::{Album, AlbumId, Drive, Item, ItemId, Library, LibraryId};
+use crate::problem::Problem;
 use crate::timeline::Change;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -131,6 +132,6 @@ pub enum Frame {
     Event(Event),
     Reply {
         id: u64,
-        answer: Result<Response, String>,
+        answer: Result<Response, Problem>,
     },
 }

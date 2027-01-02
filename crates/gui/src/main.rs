@@ -18,6 +18,7 @@ mod numbers;
 mod photos;
 mod pictures;
 mod preferences;
+mod problems;
 mod scroll;
 mod scrubber;
 mod selection;

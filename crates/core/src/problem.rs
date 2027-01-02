@@ -1,0 +1,33 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Problem {
+    Disconnected,
+    InUse,
+    Forbidden,
+    Untrusted,
+    Unresponsive,
+    Unreadable,
+    Changed,
+    Damaged,
+    Raced,
+    LibraryOnDevice,
+    Busy,
+    Full,
+    MissingSpace { bytes: u64 },
+    Unwritable,
+    FolderInLibrary { library: String },
+    FolderOutside,
+    FolderHidden,
+    OwnFolder,
+    NoName,
+    PhotoGone,
+    PhotoOffline,
+    DriveClosed,
+    LibraryOffline,
+    LibraryEmpty,
+    Importing { device: String },
+    NoImport,
+    NoService,
+    Unexpected,
+}

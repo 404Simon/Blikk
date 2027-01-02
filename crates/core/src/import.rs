@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::item::{AlbumId, LibraryId, LocalTime};
+use crate::problem::Problem;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Device {
@@ -45,7 +46,7 @@ pub enum ShotState {
     Known,
     Waiting,
     Copied,
-    Failed(String),
+    Failed(Problem),
 }
 
 impl ShotState {
@@ -72,7 +73,7 @@ pub enum Stage {
     Comparing { done: u64, total: u64 },
     Ready,
     Closed,
-    Failed(String),
+    Failed(Problem),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,10 +139,19 @@ impl From<Folder> for Unchecked {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BadFolder {
-    #[error("this folder is not in the library")]
+    #[error("the folder is not in the library")]
     Outside,
-    #[error("Blikk does not show what is in hidden folders, choose another one")]
+    #[error("the folder is hidden")]
     Hidden,
+}
+
+impl From<BadFolder> for Problem {
+    fn from(folder: BadFolder) -> Self {
+        match folder {
+            BadFolder::Outside => Self::FolderOutside,
+            BadFolder::Hidden => Self::FolderHidden,
+        }
+    }
 }
 
 impl Folder {

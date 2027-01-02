@@ -240,7 +240,7 @@ fn filesystems(mut objects: ManagedObjects) -> Vec<Filesystem> {
             let name = [text(block, "HintName"), text(block, "IdLabel"), model]
                 .into_iter()
                 .find(|name| !name.is_empty())
-                .unwrap_or("Drive");
+                .unwrap_or(volume);
             Some(Filesystem {
                 object: object.clone(),
                 volume: volume.to_owned(),

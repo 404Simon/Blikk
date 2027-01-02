@@ -11,12 +11,13 @@ use std::time::{Duration, Instant};
 
 use crate::frame;
 use crate::paths::Paths;
+use crate::problem::Problem;
 use crate::protocol::{Envelope, Event, Frame, Hello, Request, Response, VERSION};
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const START_POLL: Duration = Duration::from_millis(5);
 
-pub type Answer = Result<Response, String>;
+pub type Answer = Result<Response, Problem>;
 type Callback = Box<dyn FnOnce(Answer) + Send>;
 type Waiting = Arc<Mutex<HashMap<u64, Callback>>>;
 
@@ -70,7 +71,7 @@ impl Client {
             }
             let unanswered: Vec<_> = lock(&replies).drain().collect();
             for (_, callback) in unanswered {
-                callback(Err("The Blikk service stopped".to_owned()));
+                callback(Err(Problem::NoService));
             }
             listener.on_lost();
         });
@@ -85,10 +86,10 @@ impl Client {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         lock(&self.waiting).insert(id, Box::new(on_answer));
         let written = frame::write(&mut *lock(&self.stream), &Envelope { id, request });
-        if let Err(error) = written {
+        if written.is_err() {
             let callback = lock(&self.waiting).remove(&id);
             if let Some(callback) = callback {
-                callback(Err(error.to_string()));
+                callback(Err(Problem::NoService));
             }
         }
     }
