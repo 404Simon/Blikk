@@ -40,26 +40,27 @@ impl Plan {
     }
 }
 
-pub fn reconcile(known: Vec<Known>, found: Vec<Found>) -> Plan {
+pub fn reconcile(known: Vec<Known>, mut found: Vec<Found>) -> Plan {
     let mut plan = Plan::default();
-    let mut missing: HashMap<PathBuf, Known> = known
+    let mut known: HashMap<PathBuf, Known> = known
         .into_iter()
         .map(|known| (known.path.clone(), known))
         .collect();
-    let mut unknown = Vec::new();
-    for found in found {
-        match missing.remove(&found.path) {
-            Some(known) if known.stamp == found.stamp => {}
-            Some(known) => plan.changed.push((known.id, found.stamp)),
-            None => unknown.push(found),
+    found.retain(|found| {
+        let is_same = |known: &Known| known.stamp == found.stamp;
+        let is_untouched = known.get(&found.path).is_some_and(is_same);
+        if is_untouched {
+            known.remove(&found.path);
         }
-    }
+        !is_untouched
+    });
 
     let mut candidates: HashMap<Stamp, Vec<Known>> = HashMap::new();
-    for known in missing.into_values() {
+    for known in known.into_values() {
         candidates.entry(known.stamp).or_default().push(known);
     }
-    for found in unknown {
+    let mut unknown = Vec::new();
+    for found in found {
         let origin = candidates.get_mut(&found.stamp).and_then(|candidates| {
             let same_name = candidates
                 .iter()
@@ -72,14 +73,22 @@ pub fn reconcile(known: Vec<Known>, found: Vec<Found>) -> Plan {
         });
         match origin {
             Some(known) => plan.moved.push((known.id, found.path)),
+            None => unknown.push(found),
+        }
+    }
+
+    let mut left: HashMap<PathBuf, ItemId> = candidates
+        .into_values()
+        .flatten()
+        .map(|known| (known.path, known.id))
+        .collect();
+    for found in unknown {
+        match left.remove(&found.path) {
+            Some(id) => plan.changed.push((id, found.stamp)),
             None => plan.added.push(found),
         }
     }
-    plan.removed = candidates
-        .into_values()
-        .flatten()
-        .map(|known| known.id)
-        .collect();
+    plan.removed = left.into_values().collect();
     plan
 }
 
@@ -137,6 +146,25 @@ mod tests {
                 (ItemId(2), "trip/b.jpg".into()),
                 (ItemId(1), "trip/a.jpg".into())
             ]
+        );
+    }
+
+    #[test]
+    fn a_file_that_replaces_another_keeps_its_own_identity() {
+        let plan = reconcile(
+            vec![known(1, "a.jpg", 5), known(2, "b.jpg", 6)],
+            vec![found("a.jpg", 6)],
+        );
+
+        let moved = vec![(ItemId(2), "a.jpg".into())];
+        let removed = vec![ItemId(1)];
+        assert_eq!(
+            plan,
+            Plan {
+                moved,
+                removed,
+                ..Plan::default()
+            }
         );
     }
 

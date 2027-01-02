@@ -606,7 +606,8 @@ fn class(path: &Path) -> i64 {
 }
 
 pub(crate) fn stem(path: &Path) -> Vec<u8> {
-    bytes(&path.with_extension("")).to_ascii_lowercase()
+    let name = path.file_stem().unwrap_or_default().to_ascii_lowercase();
+    bytes(&path.with_file_name(name)).to_vec()
 }
 
 fn contents(scope: &Path) -> (Vec<u8>, Vec<u8>) {

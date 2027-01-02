@@ -173,6 +173,12 @@ fn files_that_swap_names_keep_their_identities() {
     bench.write("a.jpg", "first");
     bench.write("b.jpg", "second one");
     bench.update();
+    let path_of = |bench: &Bench, id| bench.store.files(id).unwrap().unwrap().path;
+    let [first, second] = ["a.jpg", "b.jpg"].map(|name| {
+        let mut ids = bench.items().iter().map(|item| item.id);
+        ids.find(|id| path_of(&bench, *id) == Path::new(name))
+            .unwrap()
+    });
 
     let pictures = bench.pictures();
     fs::rename(pictures.join("a.jpg"), pictures.join("c.jpg")).unwrap();
@@ -181,6 +187,20 @@ fn files_that_swap_names_keep_their_identities() {
     bench.update();
 
     assert_eq!(bench.items().len(), 2);
+    assert_eq!(path_of(&bench, first), Path::new("b.jpg"));
+    assert_eq!(path_of(&bench, second), Path::new("a.jpg"));
+}
+
+#[test]
+fn files_in_folders_that_differ_in_case_stay_apart() {
+    let mut bench = Bench::new();
+    bench.write("Trip/IMG_1.JPG", "photo");
+    bench.write("trip/IMG_1.RW2", "raw");
+    bench.write("Trip/img_2.jpg", "photo");
+    bench.write("Trip/IMG_2.RW2", "raw");
+    bench.update();
+
+    assert_eq!(bench.items().len(), 3);
 }
 
 #[test]
