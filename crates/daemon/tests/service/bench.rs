@@ -37,6 +37,7 @@ impl Listener for Forward {
 pub(crate) struct View {
     client: Client,
     events: Receiver<Option<Event>>,
+    patience: Duration,
     pub(crate) timeline: Timeline,
     pub(crate) libraries: Vec<Library>,
     pub(crate) albums: Vec<Album>,
@@ -52,6 +53,7 @@ impl View {
         Self {
             client: Client::connect(paths, Forward(sender)).unwrap(),
             events,
+            patience: TIMEOUT,
             timeline: Timeline::default(),
             libraries: Vec::new(),
             albums: Vec::new(),
@@ -62,12 +64,17 @@ impl View {
         }
     }
 
+    pub(crate) fn with_patience(mut self, patience: Duration) -> Self {
+        self.patience = patience;
+        self
+    }
+
     pub(crate) fn ask(&self, request: Request) -> Answer {
         let (sender, answer) = channel();
         self.client
             .send(request, move |answer| drop(sender.send(answer)));
         answer
-            .recv_timeout(TIMEOUT)
+            .recv_timeout(self.patience)
             .map_err(|error| error.to_string())?
     }
 
@@ -76,7 +83,7 @@ impl View {
     }
 
     pub(crate) fn wait_until(&mut self, what: &str, is_done: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Instant::now() + self.patience;
         while !is_done(self) {
             let left = deadline.saturating_duration_since(Instant::now());
             let event = self.events.recv_timeout(left).unwrap_or_else(|_| {
@@ -144,12 +151,18 @@ impl View {
     }
 }
 
+enum Phones {
+    Iphone,
+    Android,
+    Real,
+}
+
 pub(crate) struct Bench {
     home: TempDir,
     drive: TempDir,
     pub(crate) paths: Paths,
     program: PathBuf,
-    has_phone: bool,
+    phones: Phones,
     service: Option<Child>,
 }
 
@@ -174,13 +187,19 @@ impl Bench {
             drive,
             paths,
             program: PathBuf::from(env!("CARGO_BIN_EXE_blikk")),
-            has_phone: false,
+            phones: Phones::Iphone,
             service: None,
         }
     }
 
     pub(crate) fn with_phone(mut self) -> Self {
-        self.has_phone = true;
+        self.phones = Phones::Android;
+        self
+    }
+
+    pub(crate) fn with_real_phones(mut self, program: PathBuf) -> Self {
+        self.phones = Phones::Real;
+        self.program = program;
         self
     }
 
@@ -217,14 +236,31 @@ impl Bench {
     }
 
     fn spawn(&self) -> Child {
-        let phone = self.has_phone.then(|| self.phone());
-        launch(
-            &self.program,
-            self.home.path(),
-            &self.paths,
-            &self.bus(),
-            phone.as_deref(),
-        )
+        let root = self.home.path();
+        let mut service = Command::new(&self.program);
+        service
+            .arg("daemon")
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("XDG_RUNTIME_DIR", root.join("runtime"))
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}", self.bus().display()),
+            )
+            .stdin(Stdio::null());
+        if !matches!(self.phones, Phones::Real) {
+            let muxer = format!("UNIX:{}", root.join(MUXER).display());
+            service.env("USBMUXD_SOCKET_ADDRESS", muxer);
+        }
+        if matches!(self.phones, Phones::Android) {
+            service.env(PHONE, self.phone());
+        }
+        let mut service = service.spawn().unwrap();
+        while UnixStream::connect(self.paths.socket()).is_err() {
+            assert_eq!(service.try_wait().unwrap(), None, "the service stopped");
+            thread::sleep(Duration::from_millis(2));
+        }
+        service
     }
 
     pub(crate) fn bus(&self) -> PathBuf {
@@ -314,29 +350,4 @@ impl Drop for Bench {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-fn launch(program: &Path, root: &Path, paths: &Paths, bus: &Path, phone: Option<&Path>) -> Child {
-    let mut service = Command::new(program)
-        .arg("daemon")
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CACHE_HOME", root.join("cache"))
-        .env("XDG_RUNTIME_DIR", root.join("runtime"))
-        .envs(phone.map(|phone| (PHONE, phone)))
-        .env(
-            "USBMUXD_SOCKET_ADDRESS",
-            format!("UNIX:{}", root.join(MUXER).display()),
-        )
-        .env(
-            "DBUS_SYSTEM_BUS_ADDRESS",
-            format!("unix:path={}", bus.display()),
-        )
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    while UnixStream::connect(paths.socket()).is_err() {
-        assert_eq!(service.try_wait().unwrap(), None, "the service stopped");
-        thread::sleep(Duration::from_millis(2));
-    }
-    service
 }

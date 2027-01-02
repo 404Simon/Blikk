@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+if [[ -z $(PATH=$PATH:/usr/sbin:/sbin command -v usbmuxd) ]]; then
+    echo "usbmuxd is not installed. Android phones work without it, iPhones do not."
+fi
+cargo build --release --locked --package blikk-daemon --bin blikk
+cargo test --locked --package blikk-daemon --test service --no-run
+
+results=$PWD/target/test-phone
+mkdir -p "$results"
+TMPDIR=$(mktemp --directory "$results/copies.XXXXXX")
+trap 'rm -rf "$TMPDIR"' EXIT
+export TMPDIR BLIKK_PROGRAM=$PWD/target/release/blikk BLIKK_LOG=${BLIKK_LOG:-debug}
+if ! cargo test --quiet --locked --package blikk-daemon --test service -- \
+    --ignored --exact --nocapture session::a_session_with_a_real_phone_works \
+    2>"$results/log" | tee "$results/report"; then
+    grep --after-context 4 "panicked at" "$results/log" || tail "$results/log"
+    echo "The whole log is in $results/log"
+    exit 1
+fi

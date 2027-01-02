@@ -35,7 +35,7 @@ fn plug_in(storage: &Path) -> MtpDeviceInfo {
 }
 
 pub(crate) fn plug_in_again() -> Option<u64> {
-    let storage = storage().filter(|storage| storage.exists())?;
+    let storage = storage()?.canonicalize().ok()?;
     Some(plug_in(&storage).location_id)
 }
 
@@ -47,13 +47,13 @@ pub(crate) fn watch(on_change: &mut dyn FnMut(Option<MtpDeviceInfo>)) -> Result<
     };
     let mut phone = None;
     loop {
-        match (phone.take(), storage.exists()) {
-            (None, true) => {
+        match (phone.take(), storage.canonicalize()) {
+            (None, Ok(storage)) => {
                 let plugged_in = plug_in(&storage);
                 on_change(Some(plugged_in.clone()));
                 phone = Some(plugged_in);
             }
-            (Some(gone), false) => {
+            (Some(gone), Err(_unplugged)) => {
                 unregister_virtual_device(gone.location_id);
                 on_change(None);
             }

@@ -13,3 +13,5 @@ mod iphones;
 mod library;
 #[cfg(test)]
 mod phones;
+#[cfg(test)]
+mod session;

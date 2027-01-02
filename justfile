@@ -23,6 +23,9 @@ test:
 test-windows-drive:
     scripts/test-windows-drive
 
+test-phone:
+    scripts/test-phone
+
 dependencies:
     cargo deny --log-level error check
     cargo shear
