@@ -302,8 +302,16 @@ impl Source for Android {
         };
         if result.is_err() {
             block_on(download.cancel(CANCEL_WITHIN)).map_err(explain)?;
+            return result;
         }
-        result
+        let now = self.with(file, |storage, handle| {
+            block_on(storage.get_object_info(handle))
+        })?;
+        if (now.size, now.modified.and_then(nanoseconds)) == (file.bytes, modified) {
+            Ok(())
+        } else {
+            Err(Error::Changed)
+        }
     }
 
     fn fingerprint(&mut self, file: &SourceFile) -> Result<Fingerprint> {
@@ -314,7 +322,11 @@ impl Source for Android {
                 {
                     let wanted = u32::try_from(missing).unwrap_or(u32::MAX);
                     let start = offset + size(&sample);
-                    sample.extend(block_on(storage.read_range(handle, start, wanted))?);
+                    let bytes = block_on(storage.read_range(handle, start, wanted))?;
+                    if bytes.is_empty() {
+                        return Err(MtpError::NotFound);
+                    }
+                    sample.extend(bytes);
                 }
                 Ok(sample)
             })

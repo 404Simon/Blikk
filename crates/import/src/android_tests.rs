@@ -244,6 +244,37 @@ fn a_photo_that_was_edited_on_the_phone_is_refused() {
 }
 
 #[test]
+fn a_photo_that_is_edited_while_it_is_copied_is_refused() {
+    let content = vec![7; 1_000_000];
+    let emulated = Emulated::new("overwritten", &[("a.mp4", &content)]);
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+    let original = emulated.storage.path().join("a.mp4");
+
+    let copied = phone.read(&files[0], &mut |_| {
+        fs::write(&original, &content).unwrap();
+        Ok(())
+    });
+    assert!(matches!(copied, Err(Error::Changed)), "{copied:?}");
+}
+
+#[test]
+fn a_photo_that_became_shorter_is_not_compared() {
+    let emulated = Emulated::new("shortened", &[("a.jpg", b"sea"), ("b.jpg", b"lake")]);
+    let mut phone = emulated.open();
+    let files = list(&mut phone);
+    for (file, content) in files.iter().zip(["se", ""]) {
+        let original = emulated.storage.path().join(file.path.file_name().unwrap());
+        fs::write(original, content).unwrap();
+        let fingerprint = phone.fingerprint(file);
+        assert!(
+            matches!(fingerprint, Err(Error::Changed)),
+            "{fingerprint:?}"
+        );
+    }
+}
+
+#[test]
 fn two_storages_with_one_name_stay_apart() {
     let storage = tempfile::tempdir().unwrap();
     let storages = ["one", "two"].map(|name| {
