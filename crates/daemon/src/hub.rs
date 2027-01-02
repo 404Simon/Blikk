@@ -18,7 +18,7 @@ use blikk_import::process::{Address, Failure};
 use blikk_library::class::Class;
 use blikk_library::reconcile::{Known, Plan};
 use blikk_library::scope::Scopes;
-use blikk_library::store::{self, Files, Job, Store, StoredLibrary, version};
+use blikk_library::store::{self, Files, Job, Store, StoredLibrary, Unfinished, version};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 
 use crate::cache;
@@ -460,7 +460,7 @@ impl Hub {
         Ok(self.state().store.to_draw(library, limit)?)
     }
 
-    pub(crate) fn unfinished(&self, library: LibraryId) -> Result<u64, Error> {
+    pub(crate) fn unfinished(&self, library: LibraryId) -> Result<Unfinished, Error> {
         Ok(self.state().store.unfinished(library)?)
     }
 

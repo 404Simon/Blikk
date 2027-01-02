@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use blikk_core::item::{Inspection, LocalTime, Place, Presence, Progress, Thumbnail};
+use blikk_core::item::{Inspection, LocalTime, Place, Presence, Thumbnail};
 use blikk_library::reconcile::reconcile;
 use blikk_library::scan::{is_hidden, scan};
 use blikk_library::scope::Scopes;
-use blikk_library::store::{Job, StoredLibrary, version};
+use blikk_library::store::{Job, StoredLibrary, Unfinished, version};
 use blikk_log::Repeated;
 use crossbeam_channel::{Receiver, Sender, after, never, select, tick, unbounded};
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
@@ -210,7 +210,7 @@ impl Keeper {
     }
 
     fn work(&self, visit: &Visit) -> Next {
-        let total = self.unfinished();
+        let all = self.unfinished();
         let started = Instant::now();
         let mut touched = Scopes::default();
         while let Ok(signal) = self.signals.try_recv() {
@@ -220,7 +220,7 @@ impl Keeper {
         }
         while touched.is_empty() {
             match self.advance(visit) {
-                Ok(true) => self.report(total),
+                Ok(true) => self.report(all),
                 Ok(false) => break,
                 Err(error) => {
                     tracing::error!("could not read {}: {error}", self.library.name);
@@ -238,9 +238,10 @@ impl Keeper {
         }
         if touched.is_empty() {
             self.hub.set_progress(self.library.id, None);
-            if total > 0 {
+            if all.files > 0 {
                 let seconds = started.elapsed().as_secs();
-                tracing::info!("read {total} files of {} in {seconds} s", self.library.name);
+                let (files, name) = (all.files, &self.library.name);
+                tracing::info!("read {files} files of {name} in {seconds} s");
             }
         }
         self.settle(visit, touched)
@@ -297,19 +298,15 @@ impl Keeper {
         }
     }
 
-    fn unfinished(&self) -> u64 {
+    fn unfinished(&self) -> Unfinished {
         self.hub
             .unfinished(self.library.id)
             .inspect_err(|error| tracing::error!("{error}"))
             .unwrap_or_default()
     }
 
-    fn report(&self, total: u64) {
-        let left = self.unfinished();
-        let progress = Progress {
-            done: total.saturating_sub(left),
-            total: total.max(left),
-        };
+    fn report(&self, all: Unfinished) {
+        let progress = all.progress(self.unfinished());
         self.hub.set_progress(self.library.id, Some(progress));
     }
 

@@ -16,7 +16,7 @@ use crate::store::{Job, Store};
 use blikk_core::fingerprint::Fingerprint;
 use blikk_core::import::{AlbumChoice, Device};
 use blikk_core::item::{
-    Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Size, Thumbnail,
+    Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Progress, Size, Thumbnail,
 };
 use blikk_core::scanned::Scanned;
 use blikk_core::timeline::Timeline;
@@ -549,7 +549,7 @@ fn a_video_is_read_again_once_its_codec_is_there() {
     bench.timeline.apply(change);
     draw(&mut bench, Thumbnail::MissingCodec);
     assert_eq!(bench.only().thumbnail, Thumbnail::MissingCodec);
-    assert_eq!(bench.store.unfinished(bench.library).unwrap(), 0);
+    assert_eq!(bench.store.unfinished(bench.library).unwrap().files, 0);
 
     bench.store.retry_missing_codecs().unwrap();
     bench.reopen();
@@ -559,5 +559,29 @@ fn a_video_is_read_again_once_its_codec_is_there() {
 
     assert_eq!(bench.only().kind, Kind::Video { milliseconds: 3000 });
     assert_eq!(bench.only().thumbnail, Thumbnail::Ready { version: 7 });
-    assert_eq!(bench.store.unfinished(bench.library).unwrap(), 0);
+    assert_eq!(bench.store.unfinished(bench.library).unwrap().files, 0);
+}
+
+#[test]
+fn a_file_counts_once_although_it_is_read_and_drawn() {
+    let mut bench = Bench::new();
+    for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+        bench.write(name, name);
+    }
+    bench.scan();
+    let all = bench.store.unfinished(bench.library).unwrap();
+    let progress = |bench: &Bench| all.progress(bench.store.unfinished(bench.library).unwrap());
+    let done = |done| Progress { done, total: 4 };
+
+    assert_eq!(all.files, 4);
+    assert_eq!(progress(&bench), done(0));
+    bench.inspect(4);
+    assert_eq!(progress(&bench), done(2));
+    let jobs = bench.store.to_draw(bench.library, 4).unwrap();
+    let drawn: Vec<_> = jobs
+        .into_iter()
+        .map(|job| (job, Thumbnail::Ready { version: 1 }))
+        .collect();
+    bench.store.drawn(&drawn).unwrap();
+    assert_eq!(progress(&bench), done(4));
 }

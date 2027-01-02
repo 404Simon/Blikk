@@ -4,7 +4,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use blikk_core::item::{
-    Album, AlbumId, Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Size, Thumbnail,
+    Album, AlbumId, Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Progress, Size,
+    Thumbnail,
 };
 use blikk_core::timeline::Change;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -54,6 +55,24 @@ pub struct Files {
     pub clip: Option<PathBuf>,
     pub motion: Option<u64>,
     pub stamp: Stamp,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unfinished {
+    pub files: u64,
+    steps: u64,
+}
+
+impl Unfinished {
+    pub fn progress(self, left: Self) -> Progress {
+        let total = self.files.max(left.files);
+        let steps = self.steps.max(left.steps);
+        let taken = steps - left.steps;
+        Progress {
+            done: (total * taken).checked_div(steps).unwrap_or(total),
+            total,
+        }
+    }
 }
 
 pub struct Store {
@@ -235,16 +254,19 @@ impl Store {
         )
     }
 
-    pub fn unfinished(&self, library: LibraryId) -> Result<u64> {
-        let count: i64 = self
-            .connection
-            .prepare_cached(
-                "SELECT (SELECT count(*) FROM files WHERE library = ?1 AND inspected = 0) * 2
-                 + (SELECT count(*) FROM files WHERE library = ?1 AND inspected = 1
-                    AND thumbnail IS NULL AND leader IS NULL)",
-            )?
-            .query_row([library.0], |row| row.get(0))?;
-        Ok(count.cast_unsigned())
+    pub fn unfinished(&self, library: LibraryId) -> Result<Unfinished> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT (SELECT count(*) FROM files WHERE library = ?1 AND inspected = 0),
+             (SELECT count(*) FROM files WHERE library = ?1 AND inspected = 1
+                AND thumbnail IS NULL AND leader IS NULL)",
+        )?;
+        let (to_inspect, to_draw): (i64, i64) =
+            query.query_row([library.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let (to_inspect, to_draw) = (to_inspect.cast_unsigned(), to_draw.cast_unsigned());
+        Ok(Unfinished {
+            files: to_inspect + to_draw,
+            steps: to_inspect * 2 + to_draw,
+        })
     }
 
     fn jobs(&self, query: &str, library: LibraryId, limit: u32) -> Result<Vec<Job>> {
