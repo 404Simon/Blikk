@@ -26,6 +26,7 @@ use record::Record;
 
 pub use watch::watch;
 
+const DAMAGED_PAIRING: &str = "the pairing of this computer with the phone is damaged";
 const SERVICE: &str = "com.apple.afc";
 const PHOTOS: [&str; 2] = ["DCIM", "PhotoData/CPLAssets"];
 const THUMBNAILS: [&str; 2] = [
@@ -61,7 +62,9 @@ impl Iphone {
 
     fn connect(&self) -> std::result::Result<Files, Refusal> {
         let record = self.muxer.record(&self.udid)?;
-        let record: Record = record.ok_or(Refusal::NotPaired)?;
+        let record = record.ok_or(Refusal::NotPaired)?;
+        let record: Record = plist::from_bytes(&record)
+            .map_err(|_damaged| Refusal::Other(DAMAGED_PAIRING.to_owned()))?;
         let lockdown = Lockdown::connect(&self.muxer, self.device)?;
         let mut session = lockdown.start_session(&record)?;
         let channel = session.open_service(SERVICE, (&self.muxer, self.device), &record)?;

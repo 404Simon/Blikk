@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use plist::{Dictionary, Value};
-use serde::de::DeserializeOwned;
 
 use super::message::{self, broken, dictionary};
 
@@ -72,13 +71,13 @@ impl Muxer {
         buid.ok_or_else(|| broken("usbmuxd has no BUID"))
     }
 
-    pub(super) fn record<T: DeserializeOwned>(&self, udid: &str) -> io::Result<Option<T>> {
-        let (_, answer) = self.ask(&dictionary([
+    pub(super) fn record(&self, udid: &str) -> io::Result<Option<Vec<u8>>> {
+        let (_, mut answer) = self.ask(&dictionary([
             ("MessageType", "ReadPairRecord".into()),
             ("PairRecordID", udid.into()),
         ]))?;
-        let record = answer.get("PairRecordData").and_then(Value::as_data);
-        Ok(record.and_then(|record| plist::from_bytes(record).ok()))
+        let record = answer.remove("PairRecordData");
+        Ok(record.and_then(Value::into_data))
     }
 
     pub(super) fn save(&self, udid: &str, device: u32, record: &Dictionary) -> io::Result<()> {

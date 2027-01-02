@@ -248,7 +248,8 @@ fn what_is_neither_file_nor_folder_is_named() {
 fn a_new_pairing_is_stored_with_everything_other_programs_need() {
     let bench = Bench::trusted(&[]);
     drop(bench.open());
-    let record: Dictionary = bench.muxer().record(UDID).unwrap().unwrap();
+    let record = bench.muxer().record(UDID).unwrap().unwrap();
+    let record: Dictionary = plist::from_bytes(&record).unwrap();
     for key in [
         "DeviceCertificate",
         "EscrowBag",
@@ -262,6 +263,18 @@ fn a_new_pairing_is_stored_with_everything_other_programs_need() {
     ] {
         assert!(record.contains_key(key), "{key}");
     }
+}
+
+#[test]
+fn a_pairing_that_cannot_be_read_is_never_replaced() {
+    let bench = Bench::trusted(&[]);
+    let damaged = Dictionary::from_iter([("HostID", "another program")]);
+    bench.muxer().save(UDID, 1, &damaged).unwrap();
+    let before = bench.muxer().record(UDID).unwrap();
+
+    let refused = bench.locked().is_locked();
+    assert!(matches!(refused, Err(Error::Unreadable(_))), "{refused:?}");
+    assert_eq!(bench.muxer().record(UDID).unwrap(), before);
 }
 
 #[test]
