@@ -5,14 +5,14 @@ cd "$(dirname "$0")/.."
 cargo build --workspace
 home=$PWD/target/dev-home
 session=$XDG_RUNTIME_DIR
-mkdir -p "$home"/{data,cache,config,runtime}
+mkdir -p "$home"/{data,cache,state,config,runtime}
 chmod 700 "$home/runtime"
 if [[ -n ${WAYLAND_DISPLAY:-} && $WAYLAND_DISPLAY != /* ]]; then
     export WAYLAND_DISPLAY=$session/$WAYLAND_DISPLAY
 fi
 export PULSE_SERVER=${PULSE_SERVER:-unix:$session/pulse/native}
 export PIPEWIRE_RUNTIME_DIR=$session
-export XDG_DATA_HOME=$home/data XDG_CACHE_HOME=$home/cache
+export XDG_DATA_HOME=$home/data XDG_CACHE_HOME=$home/cache XDG_STATE_HOME=$home/state
 export XDG_CONFIG_HOME=$home/config XDG_RUNTIME_DIR=$home/runtime
 export BLIKK_LOG=${BLIKK_LOG:-debug}
 

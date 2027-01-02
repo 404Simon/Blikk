@@ -38,8 +38,11 @@ mod tests;
 use std::env;
 use std::error::Error;
 use std::path::PathBuf;
+use std::sync::mpsc::channel;
+use std::thread;
 
 use blikk_core::paths::Paths;
+use blikk_core::protocol::VERSION;
 use rune::prefs::Prefs;
 use rune::{App, AppSpec};
 
@@ -58,10 +61,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let paths = Paths::find()?;
+    blikk_log::to_file(&paths.app_log());
+    tracing::info!("blikk-desktop {VERSION} starts");
+    log_drawing_problems();
     let app = app(paths.clone(), Preferences::new(Prefs::open(APP_ID)));
     link::follow(paths, service()?, app.handle());
     app.run();
+    tracing::info!("blikk-desktop stops");
     Ok(())
+}
+
+fn log_drawing_problems() {
+    let (problems, reported) = channel();
+    rune::on_diagnostic(move |problem| drop(problems.send(problem.clone())));
+    thread::spawn(move || {
+        for problem in reported {
+            tracing::warn!(
+                "{} {}: {}",
+                problem.subsystem(),
+                problem.code(),
+                problem.message()
+            );
+        }
+    });
 }
 
 fn service() -> std::io::Result<PathBuf> {

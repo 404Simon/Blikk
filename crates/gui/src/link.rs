@@ -8,6 +8,7 @@ use blikk_core::client::{Answer, Client, Listener};
 use blikk_core::paths::Paths;
 use blikk_core::problem::Problem;
 use blikk_core::protocol::{Event, Request};
+use blikk_log::Repeated;
 use rune::{AppHandle, Tx};
 
 use crate::problems::words;
@@ -80,17 +81,21 @@ impl Listener for Forward {
 
 pub(crate) fn follow(paths: Paths, service: PathBuf, handle: AppHandle<State>) {
     thread::spawn(move || {
+        let mut failures = Repeated::default();
         loop {
             let (lost, is_lost) = channel();
             let listener = Forward::new(handle.clone(), lost);
             match Client::connect_or_start(&paths, &service, listener) {
                 Ok(client) => {
+                    tracing::info!("connected to the service");
                     let client = Arc::new(client);
                     handle.update(move |state, _| state.link.connected(client));
                     is_lost.recv().unwrap_or_default();
+                    tracing::warn!("lost the service");
                     handle.update(|state, _| state.link.lost());
                 }
-                Err(_unreachable) => {
+                Err(error) => {
+                    failures.warn(format!("could not reach the service: {error}"));
                     handle.update(|state, tx| state.toast(words(&Problem::NoService), tx));
                 }
             }

@@ -166,9 +166,14 @@ impl Session {
     }
 
     fn serve(self: &Arc<Self>, hub: &Hub, wakes: &Receiver<()>) -> Result<(), End> {
+        let name = &self.source.name;
         let address = self.address(hub)?;
         let mut importer = self.start(hub, address.clone())?;
+        let mut before = None;
         importer.reach(&mut |obstacle| {
+            if before.replace(obstacle) != Some(obstacle) {
+                tracing::info!("{name} is {obstacle:?}");
+            }
             hub.change_import(self, |import| {
                 import.stage = match obstacle {
                     Obstacle::Locked => Stage::Locked,
@@ -254,10 +259,18 @@ impl Session {
         importer: &mut Importer,
     ) -> Result<(), End> {
         hub.change_import(self, |import| import.stage = Stage::Listing { found: 0 });
+        let started = Instant::now();
         let listing = importer.list(&mut |found| {
             hub.change_import(self, |import| import.stage = Stage::Listing { found });
             unless(!self.is_watched.load(Ordering::Relaxed))
         })?;
+        tracing::info!(
+            "{} has {} photos and videos, listed in {} ms, left out {:?}",
+            self.source.name,
+            listing.files.len(),
+            started.elapsed().as_millis(),
+            listing.left_out
+        );
         hub.change_import(self, |import| import.left_out = listing.left_out);
         let shots = Shots::group(listing.files);
         self.recognise(hub, &shots, importer)?;
@@ -277,6 +290,8 @@ impl Session {
         let is_there = |file: &Known| self.has(file);
         let suspects = shots.suspects(&Seen::new(&before, &is_there), &candidates);
         let total = u64::try_from(suspects.len()).unwrap_or(u64::MAX);
+        let mut already_there = 0;
+        let started = Instant::now();
         for (batch, before) in suspects
             .chunks(COMPARED_AT_ONCE)
             .zip((0..).step_by(COMPARED_AT_ONCE))
@@ -307,7 +322,14 @@ impl Session {
                     })
                 })
                 .collect();
+            already_there += recognised.len();
             hub.state().store.remember(&self.import, &recognised)?;
+        }
+        if total > 0 {
+            let milliseconds = started.elapsed().as_millis();
+            tracing::info!(
+                "compared {total} files in {milliseconds} ms, {already_there} are in the library"
+            );
         }
         Ok(())
     }
@@ -535,6 +557,7 @@ impl Hub {
             importer: Mutex::default(),
             previews: Mutex::default(),
         });
+        tracing::info!("import from {} into library {}", source.name, library.0);
         let replaced = state.session.replace(Arc::clone(&session));
         if let Some(replaced) = &replaced {
             replaced.wake();
@@ -584,6 +607,8 @@ impl Hub {
             }
         }
         if state.is_open(session) {
+            let new = compared.iter().filter(|shot| shot.state.can_be_copied());
+            tracing::info!("{} shots are not imported yet", new.count());
             state.shots.clone_from(&compared);
             state.tell(Event::Shots(compared));
             state.change_import(|import| {
@@ -607,7 +632,11 @@ impl Hub {
             let stops = session.stops.load(Ordering::Relaxed);
             return Ok(Step::Copy { queued, stops });
         }
-        state.change_import(|import| import.copying = None);
+        state.change_import(|import| {
+            if import.copying.take().is_some() {
+                tracing::info!("copied {}, failed {}", import.copied, import.failed);
+            }
+        });
         if session.is_watched.load(Ordering::Relaxed) {
             return Ok(Step::Wait);
         }
@@ -725,6 +754,7 @@ impl Hub {
         if missing > 0 {
             return Err(Error::Full(missing));
         }
+        tracing::info!("copying {} shots, {needed} bytes", paths.len());
         let folder = copy.folder.map(PathBuf::from);
         state
             .store
@@ -744,6 +774,7 @@ impl Hub {
         let mut state = self.state();
         let session = state.session.clone().ok_or(Error::NoImport)?;
         state.store.clear_queue(&session.import)?;
+        tracing::info!("stopped copying");
         session.stops.fetch_add(1, Ordering::Relaxed);
         let waiting: Vec<_> = state
             .shots
@@ -837,6 +868,7 @@ impl State {
         import.copying = None;
         let fault = match end {
             End::Left => {
+                tracing::info!("the import from {} is closed", import.source.name);
                 import.stage = Stage::Closed;
                 let is_worth_telling = import.copied + import.failed > 0;
                 return self.set_import(is_worth_telling.then_some(import));

@@ -9,6 +9,7 @@ pub(crate) fn to_own_folders(paths: &Paths) -> io::Result<()> {
     let own = [
         paths.data.as_path(),
         &paths.cache,
+        &paths.state,
         &paths.runtime,
         Path::new("/dev"),
     ];
@@ -34,7 +35,7 @@ mod tests {
     fn the_service_can_only_write_to_its_own_folders() {
         let folder = tempfile::tempdir().unwrap();
         let paths = Paths::within(folder.path());
-        for own in [&paths.data, &paths.cache, &paths.runtime] {
+        for own in [&paths.data, &paths.cache, &paths.state, &paths.runtime] {
             fs::create_dir_all(own).unwrap();
         }
         let photo = folder.path().join("photo.jpg");

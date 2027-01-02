@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use blikk_log::Repeated;
 use crossbeam_channel::{Receiver, RecvTimeoutError, unbounded};
 use futures_util::StreamExt;
 use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
@@ -110,9 +111,10 @@ pub(crate) fn watch(hub: &Arc<Hub>) {
     };
     let hub = Arc::clone(hub);
     thread::spawn(move || {
+        let mut failures = Repeated::default();
         loop {
             let Err(error) = follow(&hub, &drives);
-            tracing::warn!("drives were not followed for a moment: {error}");
+            failures.warn(format!("drives are not followed: {error}"));
             thread::sleep(RETRY);
         }
     });
@@ -136,6 +138,7 @@ fn listen(drives: &Drives) -> zbus::Result<Receiver<()>> {
 fn follow(hub: &Hub, drives: &Drives) -> Result<Infallible, Box<dyn std::error::Error>> {
     let changes = listen(drives)?;
     let mut patience = Patience::default();
+    let mut failures = Repeated::default();
     loop {
         let present = drives.survey()?;
         hub.set_drives(&present)?;
@@ -145,7 +148,7 @@ fn follow(hub: &Hub, drives: &Drives) -> Result<Infallible, Box<dyn std::error::
             match drives.mount(&filesystem.object, false) {
                 Ok(folder) => tracing::info!("mounted {} at {}", filesystem.name, folder.display()),
                 Err(error) => {
-                    tracing::warn!("could not mount {}: {error}", filesystem.name);
+                    failures.warn(format!("could not mount {}: {error}", filesystem.name));
                     patience.try_again(&filesystem.object, now + MOUNT_AGAIN);
                 }
             }

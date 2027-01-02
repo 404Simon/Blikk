@@ -24,7 +24,7 @@ impl Server {
         reason = "the socket has its own folder outside every library"
     )]
     pub(crate) fn bind(paths: &Paths) -> io::Result<Self> {
-        for folder in [&paths.runtime, &paths.cache, &paths.data] {
+        for folder in [&paths.runtime, &paths.cache, &paths.state, &paths.data] {
             fs::create_dir_all(folder)?;
         }
         let lock = File::create(paths.runtime.join("lock"))?;
@@ -75,6 +75,7 @@ fn converse(hub: Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::Re
         return Ok(());
     };
     if version != VERSION {
+        tracing::info!("stopping for an app of version {version}");
         return outdated.send(()).map_err(io::Error::other);
     }
     let guest = Arc::new(Guest::arrive(hub));
@@ -92,8 +93,9 @@ fn converse(hub: Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::Re
         let replies = replies.clone();
         let takes_long = takes_long(&request);
         let reply = move || {
+            let asked = described(&request);
             let answer = Hub::answer(guest.hub(), request).map_err(|error| {
-                tracing::warn!("could not do what the app asked for: {error}");
+                tracing::warn!("could not {asked}: {error}");
                 error.problem()
             });
             drop(replies.send(Frame::Reply { id, answer }));
@@ -105,6 +107,30 @@ fn converse(hub: Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::Re
         }
     }
     Ok(())
+}
+
+fn described(request: &Request) -> String {
+    match request {
+        Request::AddLibrary { folder, .. } => format!("add the library {}", folder.display()),
+        Request::RenameLibrary { library, .. } => format!("rename library {}", library.0),
+        Request::ForgetLibrary(library) => format!("forget library {}", library.0),
+        Request::OpenDrive { volume } => format!("open the drive {volume}"),
+        Request::IgnoreDrive { volume } => format!("ignore the drive {volume}"),
+        Request::CreateAlbum { .. } => "create an album".to_owned(),
+        Request::RenameAlbum { album, .. } => format!("rename album {}", album.0),
+        Request::DeleteAlbum(album) => format!("delete album {}", album.0),
+        Request::AddToAlbum { album, .. } => format!("add to album {}", album.0),
+        Request::RemoveFromAlbum { album, .. } => format!("remove from album {}", album.0),
+        Request::Open(item) => format!("open item {}", item.0),
+        Request::Locate(library) => format!("locate library {}", library.0),
+        Request::ChooseFolder { folder, .. } => format!("choose the folder {}", folder.display()),
+        Request::OpenImport { library, .. } => format!("open an import into {}", library.0),
+        Request::LeaveImport => "leave the import".to_owned(),
+        Request::Preview(shot) => format!("preview shot {}", shot.0),
+        Request::Copy(copy) => format!("copy {} shots", copy.shots.len()),
+        Request::ContinueCopying => "continue copying".to_owned(),
+        Request::StopCopying => "stop copying".to_owned(),
+    }
 }
 
 const fn takes_long(request: &Request) -> bool {

@@ -179,6 +179,7 @@ impl Bench {
         let paths = Paths {
             data: root.join("data/blikk"),
             cache: root.join("cache/blikk"),
+            state: root.join("state/blikk"),
             runtime: root.join("runtime/blikk"),
         };
         fs::create_dir_all(&paths.data).unwrap();
@@ -242,6 +243,7 @@ impl Bench {
             .arg("daemon")
             .env("XDG_DATA_HOME", root.join("data"))
             .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("XDG_STATE_HOME", root.join("state"))
             .env("XDG_RUNTIME_DIR", root.join("runtime"))
             .env(
                 "DBUS_SYSTEM_BUS_ADDRESS",

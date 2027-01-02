@@ -6,7 +6,7 @@ use blikk_core::item::{AlbumId, Drive, Item, ItemId, Presence, Progress, Thumbna
 use blikk_core::problem::Problem;
 use blikk_core::protocol::{Event, Request, Response, Snapshot};
 use blikk_core::timeline::Change;
-use rune::{Key, Mods, PhysicalInput};
+use rune::{Key, Mods, PathAction, PhysicalInput};
 
 use crate::state::Route;
 use crate::{MIN_SIZE, SIZE};
@@ -111,6 +111,19 @@ fn the_language_is_changed_in_the_settings() {
     bench.click("go-settings");
     bench.click("language-1");
     assert!(bench.shows("Settings"));
+}
+
+#[test]
+fn the_log_files_are_shown_from_the_settings() {
+    let mut bench = usual(3, 3);
+    bench.click("go-settings");
+    bench.reveal("show-logs");
+    bench.click("show-logs");
+
+    let asked = bench.rt.take_path_requests();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].path.ends_with("state/service.log"));
+    assert_eq!(asked[0].action, PathAction::Reveal);
 }
 
 #[test]

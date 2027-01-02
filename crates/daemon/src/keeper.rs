@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use blikk_library::reconcile::reconcile;
 use blikk_library::scan::{is_hidden, scan};
 use blikk_library::scope::Scopes;
 use blikk_library::store::{Job, StoredLibrary, version};
+use blikk_log::Repeated;
 use crossbeam_channel::{Receiver, Sender, after, never, select, tick, unbounded};
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 
@@ -49,6 +50,7 @@ pub(crate) fn start(hub: Arc<Hub>, library: StoredLibrary) -> Sender<Signal> {
             library,
             signals,
             sender: watcher_sender,
+            failures: RefCell::default(),
         };
         keeper.run();
     });
@@ -67,6 +69,7 @@ struct Keeper {
     library: StoredLibrary,
     signals: Receiver<Signal>,
     sender: Sender<Signal>,
+    failures: RefCell<Repeated>,
 }
 
 impl Keeper {
@@ -108,10 +111,10 @@ impl Keeper {
             return self.wait_for_drive();
         };
         let watcher = self.watch(&root).inspect_err(|error| {
-            tracing::warn!(
+            self.failures.borrow_mut().warn(format!(
                 "changes in {} are only noticed every few minutes: {error}",
                 root.display()
-            );
+            ));
         });
         self.follow(&Visit {
             root,
@@ -193,6 +196,14 @@ impl Keeper {
         }
         let plan = reconcile(known, scan.found);
         if !plan.is_empty() {
+            tracing::info!(
+                "{}: {} files added, {} changed, {} moved, {} gone",
+                self.library.name,
+                plan.added.len(),
+                plan.changed.len(),
+                plan.moved.len(),
+                plan.removed.len()
+            );
             self.hub.apply(self.library.id, &plan)?;
         }
         Ok(())
@@ -200,6 +211,7 @@ impl Keeper {
 
     fn work(&self, visit: &Visit) -> Next {
         let total = self.unfinished();
+        let started = Instant::now();
         let mut touched = Scopes::default();
         while let Ok(signal) = self.signals.try_recv() {
             if let Some(next) = self.receive(visit, signal, &mut touched) {
@@ -226,6 +238,10 @@ impl Keeper {
         }
         if touched.is_empty() {
             self.hub.set_progress(self.library.id, None);
+            if total > 0 {
+                let seconds = started.elapsed().as_secs();
+                tracing::info!("read {total} files of {} in {seconds} s", self.library.name);
+            }
         }
         self.settle(visit, touched)
     }
@@ -351,15 +367,24 @@ impl Keeper {
         if !self.is_connected(visit) {
             return Ok(());
         }
+        let mut failures = jobs.iter().zip(&outcomes).filter_map(|(job, outcome)| {
+            if let Outcome::Failed(reason) = outcome {
+                Some((&job.path, reason))
+            } else {
+                None
+            }
+        });
+        if let Some((path, reason)) = failures.next() {
+            let more = failures.count();
+            tracing::warn!(
+                "no thumbnail for {} and {more} others: {reason}",
+                path.display()
+            );
+        }
         let results: Vec<_> = jobs
             .into_iter()
             .zip(outcomes)
-            .map(|(job, outcome)| {
-                if let Outcome::Failed(reason) = &outcome {
-                    tracing::info!("no thumbnail for {}: {reason}", job.path.display());
-                }
-                (job, matches!(outcome, Outcome::Written))
-            })
+            .map(|(job, outcome)| (job, matches!(outcome, Outcome::Written)))
             .collect();
         self.hub.drawn(&results)
     }

@@ -202,3 +202,42 @@ fn an_unplugged_phone_ends_the_import_until_it_is_back() {
     desk.copy(desk.missing(), "Trip");
     assert_eq!(desk.bench.contents().len(), 3);
 }
+
+#[test]
+fn the_log_tells_what_happened_in_a_few_lines() {
+    let mut desk = Desk::with_phone(20);
+    desk.open();
+    desk.copy(desk.missing()[..5].to_vec(), "Cat");
+    fs::rename(
+        desk.bench.phone(),
+        desk.bench.phone().with_extension("away"),
+    )
+    .unwrap();
+    desk.view.wait_until("ending the import", |view| {
+        stage(view) == Some(&Stage::Failed(Problem::Disconnected))
+    });
+    desk.bench.kill();
+
+    let log = fs::read_to_string(desk.bench.paths.service_log()).unwrap();
+    let told = [
+        "starts",
+        "library 1 is Pictures",
+        "connected devices: [Pixel 8]",
+        "import from Pixel 8 into library 1",
+        "Pixel 8 has 20 photos and videos",
+        "20 shots are not imported yet",
+        "copying 5 shots",
+        "copied 5, failed 0",
+        "connected devices: []",
+    ];
+    let mut rest = log.as_str();
+    for event in told {
+        let (_, after) = rest
+            .split_once(event)
+            .unwrap_or_else(|| panic!("{event} is missing or out of order in\n{log}"));
+        rest = after;
+    }
+    assert!(log.contains("the import from Pixel 8 ended"), "{log}");
+    assert!(!log.contains("emulated"), "{log}");
+    assert!(log.lines().count() < 40, "{log}");
+}

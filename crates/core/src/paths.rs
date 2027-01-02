@@ -9,6 +9,7 @@ const ITEMS_PER_FOLDER: i64 = 1000;
 pub struct Paths {
     pub data: PathBuf,
     pub cache: PathBuf,
+    pub state: PathBuf,
     pub runtime: PathBuf,
 }
 
@@ -30,6 +31,11 @@ impl Paths {
                 None => home()?.join(".cache"),
             }
             .join("blikk"),
+            state: match absolute("XDG_STATE_HOME") {
+                Some(state) => state,
+                None => home()?.join(".local/state"),
+            }
+            .join("blikk"),
             runtime: absolute("XDG_RUNTIME_DIR")
                 .ok_or(Missing("XDG_RUNTIME_DIR"))?
                 .join("blikk"),
@@ -40,12 +46,21 @@ impl Paths {
         Self {
             data: root.join("data"),
             cache: root.join("cache"),
+            state: root.join("state"),
             runtime: root.join("runtime"),
         }
     }
 
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("socket")
+    }
+
+    pub fn service_log(&self) -> PathBuf {
+        self.state.join("service.log")
+    }
+
+    pub fn app_log(&self) -> PathBuf {
+        self.state.join("app.log")
     }
 
     pub fn index(&self) -> PathBuf {

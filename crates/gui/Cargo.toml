@@ -9,11 +9,13 @@ publish.workspace = true
 
 [dependencies]
 blikk-core.workspace = true
+blikk-log.workspace = true
 icondata_core.workspace = true
 icondata_lu.workspace = true
 jiff.workspace = true
 rune.workspace = true
 rune-i18n = { workspace = true, features = ["runtime"] }
+tracing.workspace = true
 
 [build-dependencies]
 data-encoding.workspace = true

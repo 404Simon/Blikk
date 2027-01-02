@@ -455,7 +455,7 @@ impl State {
         self.link
             .send(request, |state, answer: Answer, tx| match answer {
                 Ok(response) => on_done(state, response, tx),
-                Err(error) => state.toast(words(&error), tx),
+                Err(problem) => state.toast(words(&problem), tx),
             });
     }
 
@@ -477,7 +477,10 @@ impl State {
         tx.open_folder(options, |state: &mut Self, answer, tx| match answer {
             Ok(Some(folder)) => state.add_library(&folder),
             Ok(None) => {}
-            Err(_unopened) => state.toast(say!("problem.folder_window"), tx),
+            Err(error) => {
+                tracing::warn!("no folder window: {error}");
+                state.toast(say!("problem.folder_window"), tx);
+            }
         });
     }
 
@@ -495,6 +498,17 @@ impl State {
                 state.toast(say!("libraries.added"), tx);
             }
         });
+    }
+
+    pub(crate) fn show_logs(&mut self, tx: &mut Tx) {
+        self.show_in_files(&self.paths.service_log(), tx);
+    }
+
+    pub(crate) fn show_in_files(&mut self, path: &Path, tx: &mut Tx) {
+        if let Err(error) = tx.reveal_path(path) {
+            tracing::warn!("could not show {}: {error}", path.display());
+            self.toast(say!("problem.reveal"), tx);
+        }
     }
 
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {

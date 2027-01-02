@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use blikk_import::phone::OnChange;
 use blikk_import::{android, iphone};
+use blikk_log::Repeated;
 
 use crate::hub::Hub;
 
@@ -29,10 +30,11 @@ fn follow<E: Display + 'static>(
 ) {
     let hub = Arc::clone(hub);
     thread::spawn(move || {
+        let mut failures = Repeated::default();
         loop {
             let Err(error) = watch(&mut |phones| hub.set_phones(system, phones));
             hub.set_phones(system, &[]);
-            tracing::warn!("{system:?} phones were not followed for a moment: {error}");
+            failures.warn(format!("{system:?} phones are not followed: {error}"));
             thread::sleep(RETRY);
         }
     });

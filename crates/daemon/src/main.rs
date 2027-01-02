@@ -21,10 +21,9 @@ use std::sync::Arc;
 use std::thread;
 
 use blikk_core::paths::Paths;
+use blikk_core::protocol::VERSION;
 use blikk_import::process;
 use crossbeam_channel::{bounded, select};
-use tracing_subscriber::EnvFilter;
-use tracing_subscriber::fmt::format::FmtSpan;
 
 use drives::Drives;
 use hub::Hub;
@@ -36,18 +35,21 @@ const IMPORTER: &CStr = c"blikk-import";
 const USAGE: &str = "usage: blikk daemon";
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_env("BLIKK_LOG").unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .with_span_events(FmtSpan::CLOSE)
-        .with_writer(io::stderr)
-        .init();
-    let result = match env::args().nth(1).as_deref() {
-        Some("daemon") => serve(),
-        Some(process::COMMAND) => import(),
-        Some(worker::COMMAND) => worker::run().map_err(Into::into),
-        _ => Err(USAGE.into()),
+    let role = env::args().nth(1);
+    let result = match role.as_deref() {
+        Some("daemon") => start(),
+        Some(process::COMMAND) => {
+            blikk_log::to_stderr();
+            import()
+        }
+        Some(worker::COMMAND) => {
+            blikk_log::to_stderr();
+            worker::run().map_err(Into::into)
+        }
+        _ => {
+            blikk_log::to_stderr();
+            Err(USAGE.into())
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -64,8 +66,16 @@ fn import() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn serve() -> Result<(), Box<dyn Error>> {
-    let paths = Paths::find()?;
+fn start() -> Result<(), Box<dyn Error>> {
+    let paths = Paths::find().inspect_err(|_| blikk_log::to_stderr())?;
+    blikk_log::to_file(&paths.service_log());
+    tracing::info!("blikk {VERSION} starts");
+    serve(paths)?;
+    tracing::info!("blikk stops");
+    Ok(())
+}
+
+fn serve(paths: Paths) -> Result<(), Box<dyn Error>> {
     let server = Server::bind(&paths)?;
     let (launcher, pending) = Launcher::new();
     let (finished, result) = bounded(1);

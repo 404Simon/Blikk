@@ -112,7 +112,10 @@ fn pick_folder(s: &mut State) {
         tx.open_folder(options, move |s: &mut State, answer, tx| match answer {
             Ok(Some(folder)) => choose_folder(s, id, folder),
             Ok(None) => {}
-            Err(_unopened) => s.toast(say!("problem.folder_window"), tx),
+            Err(error) => {
+                tracing::warn!("no folder window: {error}");
+                s.toast(say!("problem.folder_window"), tx);
+            }
         });
     });
 }

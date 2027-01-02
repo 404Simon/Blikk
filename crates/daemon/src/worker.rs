@@ -1,6 +1,6 @@
 use std::ffi::CStr;
 use std::io::{self, BufWriter};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Duration;
 
@@ -36,6 +36,17 @@ pub(crate) enum Task {
         #[serde(with = "blikk_core::raw")]
         target: PathBuf,
     },
+}
+
+impl Task {
+    pub(crate) fn file(&self) -> &Path {
+        match self {
+            Self::Inspect(file)
+            | Self::Draw { file, .. }
+            | Self::Convert { file, .. }
+            | Self::ExtractMotion { file, .. } => file,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

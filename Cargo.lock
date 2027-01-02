@@ -147,6 +147,7 @@ dependencies = [
  "blikk-core",
  "blikk-import",
  "blikk-library",
+ "blikk-log",
  "blikk-media",
  "crossbeam-channel",
  "data-encoding",
@@ -163,7 +164,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
- "tracing-subscriber",
  "zbus",
 ]
 
@@ -172,6 +172,7 @@ name = "blikk-desktop"
 version = "0.1.0"
 dependencies = [
  "blikk-core",
+ "blikk-log",
  "data-encoding",
  "gstreamer",
  "icondata_core",
@@ -183,6 +184,7 @@ dependencies = [
  "rune-i18n",
  "sha2",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -220,6 +222,15 @@ dependencies = [
  "rustix",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "blikk-log"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

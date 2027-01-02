@@ -179,6 +179,7 @@ impl Hub {
     pub(crate) fn keep_libraries(hub: &Arc<Self>) -> Result<(), Error> {
         let libraries = hub.state().store.libraries()?;
         for library in libraries {
+            tracing::info!("library {} is {}", library.id.0, library.name);
             Self::keep(hub, library);
         }
         Ok(())
@@ -276,7 +277,10 @@ impl Hub {
                 let name = named(&name)?;
                 hub.change_albums(|store| store.rename_album(album, &name))?;
             }
-            Request::DeleteAlbum(album) => hub.change_albums(|store| store.delete_album(album))?,
+            Request::DeleteAlbum(album) => {
+                hub.change_albums(|store| store.delete_album(album))?;
+                tracing::info!("album {} is deleted", album.0);
+            }
             Request::AddToAlbum { album, items } => {
                 hub.change_albums(|store| store.add_to_album(album, &items))?;
             }
@@ -314,7 +318,13 @@ impl Hub {
     fn add_library(hub: &Arc<Self>, name: &str, folder: &Path) -> Result<LibraryId, Error> {
         let name = named(name)?;
         let folder = folder.canonicalize()?;
-        for own in [&hub.paths.data, &hub.paths.cache, &hub.paths.runtime] {
+        let Paths {
+            data,
+            cache,
+            state,
+            runtime,
+        } = &hub.paths;
+        for own in [data, cache, state, runtime] {
             if folder.starts_with(own.canonicalize()?) {
                 return Err(Error::OwnFolder);
             }
@@ -330,6 +340,11 @@ impl Hub {
                 return Err(Error::Overlaps(other.name.clone()));
             }
             let id = state.store.add_library(&name, &place)?;
+            tracing::info!(
+                "library {} is {name}, added from {}",
+                id.0,
+                folder.display()
+            );
             let stored = StoredLibrary { id, name, place };
             state.libraries.push(library(stored.clone()));
             state.tell_libraries();
@@ -344,6 +359,7 @@ impl Hub {
     fn forget_library(&self, library: LibraryId) -> Result<(), Error> {
         let mut state = self.state();
         let change = state.store.forget_library(library)?;
+        tracing::info!("library {} is forgotten", library.0);
         let import = state.drop_import(library);
         if let Some(keeper) = state.keepers.remove(&library) {
             drop(keeper.send(Signal::Stop));
@@ -360,7 +376,12 @@ impl Hub {
     }
 
     pub(crate) fn set_presence(&self, library: LibraryId, presence: Presence) {
-        self.change_library(library, |library| library.presence = presence);
+        self.change_library(library, |library| {
+            if library.presence != presence {
+                tracing::info!("{} is {presence:?}", library.name);
+            }
+            library.presence = presence;
+        });
     }
 
     pub(crate) fn set_progress(&self, library: LibraryId, progress: Option<Progress>) {
@@ -527,9 +548,12 @@ impl Hub {
     }
 
     pub(crate) fn perform(&self, task: Task) -> Result<(), Error> {
+        let file = task.file().to_owned();
         match self.pool.run(task) {
             Outcome::Written | Outcome::Inspected(_) => Ok(()),
-            Outcome::Failed(reason) => Err(Error::Unreadable(reason)),
+            Outcome::Failed(reason) => {
+                Err(Error::Unreadable(format!("{}: {reason}", file.display())))
+            }
         }
     }
 }
@@ -589,6 +613,8 @@ impl State {
         });
         let sources: Vec<_> = phones.chain(drives).collect();
         if sources != self.sources {
+            let names: Vec<_> = sources.iter().map(|source| source.name.as_str()).collect();
+            tracing::info!("connected devices: [{}]", names.join(", "));
             self.sources.clone_from(&sources);
             self.tell(Event::Sources(sources));
         }

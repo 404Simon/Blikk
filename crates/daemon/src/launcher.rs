@@ -13,7 +13,8 @@ pub(crate) fn helper(role: &str) -> Command {
         .arg0(env::args_os().next().unwrap_or_default())
         .arg(role)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
+        .stdout(Stdio::piped())
+        .stderr(blikk_log::for_helpers());
     command
 }
 

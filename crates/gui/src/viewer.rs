@@ -146,6 +146,11 @@ impl Viewer {
         let mut changed = false;
         if let Some(clip) = &mut self.clip {
             let state = clip.player.state();
+            if let PlayerState::Failed(error) = &state
+                && state != clip.seen.0
+            {
+                tracing::warn!("could not play item {}: {error}", self.item.0);
+            }
             if clip.is_motion && matches!(state, PlayerState::Ended | PlayerState::Failed(_)) {
                 self.clip = None;
                 changed = true;
@@ -815,11 +820,7 @@ fn info(item: &Item, opened: Option<&Opened>, height: f32) -> El {
                 crate::widgets::Look::Quiet,
             )
             .self_start()
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                if tx.reveal_path(&path).is_err() {
-                    s.toast(say!("problem.reveal"), tx);
-                }
-            }),
+            .on_press(move |s: &mut State, tx: &mut Tx| s.show_in_files(&path, tx)),
         ]
     });
     col()

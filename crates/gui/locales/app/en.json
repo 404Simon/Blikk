@@ -194,6 +194,7 @@
   "settings.dark": "Dark",
   "settings.language": "Language",
   "settings.light": "Light",
+  "settings.logs": "Show log files",
   "settings.system": "System",
   "settings.theme": "Theme",
   "settings.title": "Settings",

@@ -66,11 +66,7 @@ pub(crate) fn view(scene: &Scene) -> El {
                 .gap(28.0)
                 .child(section(p, say!("libraries.title"), Some(note), libraries))
                 .child(section(p, say!("settings.appearance"), None, appearance))
-                .child(
-                    text(format!("Blikk {VERSION}"))
-                        .font(theme::SMALL)
-                        .color(p.soft),
-                ),
+                .child(about(p)),
         )
 }
 
@@ -106,6 +102,22 @@ fn languages(s: &State, p: &Palette) -> El {
             }
         },
     )
+}
+
+fn about(p: &Palette) -> El {
+    let version = text(format!("Blikk {VERSION}"))
+        .font(theme::SMALL)
+        .color(p.soft);
+    let logs =
+        button(p, "show-logs", say!("settings.logs"), Look::Quiet).on_press(State::show_logs);
+    row()
+        .w_full()
+        .flex_wrap()
+        .gap(8.0)
+        .items_center()
+        .justify_between()
+        .child(version)
+        .child(logs)
 }
 
 fn section(p: &Palette, title: &str, note: Option<&str>, content: El) -> El {
