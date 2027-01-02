@@ -488,7 +488,10 @@ pub(crate) fn add_file(transaction: &Transaction, library: LibraryId, found: &Fo
 fn add_to_album(transaction: &Transaction, album: AlbumId, items: &[ItemId]) -> Result<()> {
     for item in items {
         transaction
-            .prepare_cached("INSERT OR IGNORE INTO album_files (album, file) VALUES (?1, ?2)")?
+            .prepare_cached(
+                "INSERT OR IGNORE INTO album_files (album, file)
+                 SELECT ?1, id FROM files WHERE id = ?2",
+            )?
             .execute(params![album.0, item.0])?;
     }
     Ok(())

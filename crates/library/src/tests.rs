@@ -168,6 +168,19 @@ fn an_album_keeps_a_photo_that_was_moved() {
 }
 
 #[test]
+fn a_photo_that_is_gone_does_not_keep_the_others_out_of_an_album() {
+    let mut bench = Bench::new();
+    bench.write("a.jpg", "sea");
+    bench.update();
+    let id = bench.only().id;
+    let gone = ItemId(id.0 + 1);
+
+    let album = bench.store.create_album("Norway", &[gone]).unwrap();
+    bench.store.add_to_album(album, &[gone, id]).unwrap();
+    assert_eq!(bench.store.albums().unwrap()[0].items, [id]);
+}
+
+#[test]
 fn files_that_swap_names_keep_their_identities() {
     let mut bench = Bench::new();
     bench.write("a.jpg", "first");
