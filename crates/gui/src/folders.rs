@@ -38,7 +38,8 @@ pub(crate) struct Folders {
     place: Option<Place>,
     contents: Contents,
     covers: HashMap<ItemId, Item>,
-    wanted: Option<Place>,
+    wanted: Option<(u64, Place)>,
+    asked: u64,
     is_stale: bool,
     next_look: f64,
     sought: Option<ItemId>,
@@ -70,6 +71,12 @@ impl State {
 
     pub(crate) fn is_looking_into_folder(&self) -> bool {
         self.browsed().is_some() && self.folders.place.is_none()
+    }
+
+    pub(crate) fn is_below_top_folder(&self) -> bool {
+        let wanted = self.folders.wanted.as_ref().map(|(_, place)| place);
+        let place = wanted.or(self.folders.place.as_ref());
+        self.browsed().is_some() && place.is_none_or(|place| !place.folder.is_empty())
     }
 
     pub(crate) fn subfolders(&self) -> &[Subfolder] {
@@ -119,19 +126,21 @@ impl State {
             library,
             folder: place.folder.clone(),
         };
-        self.folders.wanted = Some(place.clone());
+        self.folders.asked += 1;
+        let asked = self.folders.asked;
+        self.folders.wanted = Some((asked, place));
         self.folders.is_stale = false;
         self.folders.next_look = tx.clock() + SECONDS_BETWEEN_LOOKS;
         self.link.send(request, move |s, answer, tx| {
-            s.folder_answered(place, answer, tx);
+            s.folder_answered(asked, answer, tx);
         });
     }
 
-    fn folder_answered(&mut self, place: Place, answer: Answer, tx: &mut Tx) {
-        if self.folders.wanted.as_ref() != Some(&place) {
+    fn folder_answered(&mut self, asked: u64, answer: Answer, tx: &mut Tx) {
+        let wanted = self.folders.wanted.take_if(|(wanted, _)| *wanted == asked);
+        let Some((_, place)) = wanted else {
             return;
-        }
-        self.folders.wanted = None;
+        };
         if self.browsed() != Some(place.library) {
             return;
         }
@@ -223,6 +232,10 @@ impl State {
             let Response::FolderFound(folder) = response else {
                 return;
             };
+            let target = s.viewer.as_ref().map(|viewer| viewer.target);
+            if target != Some(Target::Item(id)) || s.library(library).is_none() {
+                return;
+            }
             s.leave_viewer(tx);
             s.preferences.set_folders(library, true);
             s.enter(Route::Library(library), tx);

@@ -1,14 +1,17 @@
 use std::path::{Path, PathBuf};
 
 use blikk_core::item::{Contents, ItemId, LibraryId, Presence, Subfolder};
+use blikk_core::problem::Problem;
 use blikk_core::protocol::{Event, Request, Response};
 use blikk_core::timeline::Change;
 use rune::Key;
 
 use super::bench::{Bench, Screen, USUAL, library, photo, photos, snapshot};
 use super::{usual, with_drive};
-use crate::MIN_SIZE;
+use crate::layout::Spot;
 use crate::state::Route;
+use crate::viewer::Target;
+use crate::{MIN_SIZE, SIZE};
 
 const LIBRARY: LibraryId = LibraryId(1);
 
@@ -216,6 +219,9 @@ fn a_photo_is_shown_in_its_folder() {
     let asked = bench.waiting_requests();
     assert!(asked.contains(&Request::FindFolder(ItemId(4))), "{asked:?}");
 
+    let far = Target::Item(ItemId(850));
+    bench.rt.update(move |state, tx| state.open_viewer(far, tx));
+    bench.waiting_requests();
     bench.rt.state.show_in_folder(&photo(850, 1, 0));
     assert_eq!(bench.request(), Request::FindFolder(ItemId(850)));
     bench.answer(Ok(Response::FolderFound(PathBuf::from("2025"))));
@@ -276,4 +282,80 @@ fn a_folder_left_far_down_is_still_in_view() {
     bench.press(Key::Backspace);
     browse(&mut bench, "", contents(&folders, &[1, 2]));
     assert!(is_focused(&bench, "folder-150"));
+}
+
+#[test]
+fn an_older_answer_does_not_hide_the_newest() {
+    let mut bench = browsing();
+    bench.click("folder-0");
+    bench.request();
+    bench.tell(Event::Items(Change {
+        upserted: vec![photo(20, 1, 0)],
+        removed: Vec::new(),
+    }));
+    bench.click("folder-0");
+    bench.answer(Ok(Response::Browsed(contents(&[], &[5]))));
+    browse(&mut bench, "2024", contents(&[], &[5, 20]));
+
+    assert!(bench.has("photo-20"));
+}
+
+#[test]
+fn the_library_in_the_sidebar_stops_a_folder_from_opening() {
+    let mut bench = browsing();
+    bench.click("folder-0");
+    bench.request();
+    bench.click("go-library-1");
+    bench.answer(Ok(Response::Browsed(contents(&[], &[5]))));
+    browse(&mut bench, "", root());
+
+    assert_eq!(folder(&bench), Path::new(""));
+}
+
+#[test]
+fn a_folder_that_failed_to_open_can_be_opened_again() {
+    let mut bench = usual(9, 3);
+    bench.click("go-library-1");
+    bench.click("show-as-1");
+    bench.request();
+    bench.answer(Err(Problem::Unexpected));
+    bench.click("go-library-1");
+    browse(&mut bench, "", root());
+
+    assert!(bench.has("folder-0"));
+}
+
+#[test]
+fn a_late_folder_does_not_pull_anyone_back() {
+    let mut bench = usual(9, 3);
+    bench.click("photo-4");
+    bench.waiting_requests();
+    bench.rt.state.show_in_folder(&photo(4, 1, 0));
+    bench.request();
+    bench.press(Key::Escape);
+    bench.click("go-albums");
+    bench.answer(Ok(Response::FolderFound(PathBuf::from("2025"))));
+
+    assert_eq!(bench.rt.state.route, Route::Albums);
+    assert_eq!(bench.waiting_requests(), []);
+}
+
+#[test]
+fn folders_keep_their_place_when_the_window_changes() {
+    let mut bench = usual(9, 3);
+    bench.click("go-library-1");
+    bench.click("show-as-1");
+    let names: Vec<_> = (0..1000).map(|index| format!("trip {index}")).collect();
+    let folders: Vec<_> = names.iter().map(|name| (name.as_str(), 5)).collect();
+    browse(&mut bench, "", contents(&folders, &[]));
+    bench.rt.update(|state, tx| state.scroll.jump(12_000.0, tx));
+    bench.settle();
+    let Some(Spot::Folder(first)) = bench.rt.state.first_in_view() else {
+        panic!("no folder is in view");
+    };
+
+    bench.click("toggle-sidebar");
+    assert!(bench.has(&format!("folder-{first}")));
+    let now = bench.element(&format!("folder-{first}")).unwrap().rect;
+    assert!(now[1] + now[3] > 0.0 && now[1] < SIZE.1 / 2.0, "{now:?}");
 }

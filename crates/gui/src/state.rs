@@ -17,7 +17,7 @@ use crate::dialogs::Dialog;
 use crate::folders::Folders;
 use crate::grid::Tiled;
 use crate::importing::Importing;
-use crate::layout::{Layout, Row, Spot};
+use crate::layout::{Layout, Spot};
 use crate::link::Link;
 use crate::pictures::Pictures;
 use crate::preferences::Preferences;
@@ -53,9 +53,13 @@ pub(crate) struct Toast {
     until: f64,
 }
 
+enum Holding {
+    Folder(usize),
+    Item(Option<ItemId>, LocalTime),
+}
+
 struct Held {
-    item: Option<ItemId>,
-    taken: LocalTime,
+    holding: Holding,
     below: f64,
 }
 
@@ -341,21 +345,29 @@ impl State {
         self.scroll
             .arrange(&self.layout, content - f64::from(self.window.1));
         if let Some(held) = held {
-            let position = held.item.and_then(|item| self.position(item));
-            let index = position.unwrap_or_else(|| {
-                let (after, count) = if self.route == Route::Import {
-                    after(&self.importing.shown, held.taken)
-                } else {
-                    after(&self.shown, held.taken)
-                };
-                after.min(count.saturating_sub(1))
-            });
-            if let Some(row) = self.row_of(index) {
+            let spot = match held.holding {
+                Holding::Folder(folder) => Spot::Folder(folder),
+                Holding::Item(item, taken) => Spot::Item(self.nearest(item, taken)),
+            };
+            let row = self.layout.row_with(spot);
+            if let Some(row) = row.and_then(|row| self.layout.rows.get(row)) {
                 let top = f64::from(self.heading) + row.top + held.below;
                 self.scroll.jump(top, tx);
             }
         }
         tx.instant();
+    }
+
+    fn nearest(&self, item: Option<ItemId>, taken: LocalTime) -> usize {
+        let position = item.and_then(|item| self.position(item));
+        position.unwrap_or_else(|| {
+            let (after, count) = if self.route == Route::Import {
+                after(&self.importing.shown, taken)
+            } else {
+                after(&self.shown, taken)
+            };
+            after.min(count.saturating_sub(1))
+        })
     }
 
     pub(crate) fn follow_heading(&mut self, tx: &mut Tx) {
@@ -370,10 +382,6 @@ impl State {
         if self.route == Route::Import {
             self.arrange(self.held_item(), tx);
         }
-    }
-
-    fn row_of(&self, index: usize) -> Option<&Row> {
-        self.layout.rows.get(self.layout.row_of(index)?)
     }
 
     pub(crate) fn reveal(&self, target: Target, tx: &mut Tx) {
@@ -408,17 +416,21 @@ impl State {
         if into <= 0.0 {
             return None;
         }
-        let index = self.layout.first_item_at(into)?;
-        let (item, taken) = if self.route == Route::Import {
-            (None, self.importing.shown.get(index)?.taken)
-        } else {
-            let item = self.shown.get(index)?;
-            (Some(item.id), item.taken)
+        let spot = self.layout.first_spot_at(into)?;
+        let holding = match spot {
+            Spot::Folder(folder) => Holding::Folder(folder),
+            Spot::Item(index) if self.route == Route::Import => {
+                Holding::Item(None, self.importing.shown.get(index)?.taken)
+            }
+            Spot::Item(index) => {
+                let item = self.shown.get(index)?;
+                Holding::Item(Some(item.id), item.taken)
+            }
         };
+        let row = self.layout.rows.get(self.layout.row_with(spot)?)?;
         Some(Held {
-            item,
-            taken,
-            below: into - self.row_of(index)?.top,
+            holding,
+            below: into - row.top,
         })
     }
 
@@ -461,10 +473,7 @@ impl State {
 
     pub(crate) fn go_to(&mut self, route: Route, tx: &mut Tx) {
         if self.route == route {
-            let is_inside = self
-                .browsed_folder()
-                .is_some_and(|folder| !folder.is_empty());
-            if is_inside {
+            if self.is_below_top_folder() {
                 self.open_root(tx);
             } else {
                 tx.scroll_to(crate::scroll::TIMELINE, 0.0, 0.0);

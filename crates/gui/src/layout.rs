@@ -135,13 +135,6 @@ impl Layout {
             .find(|index| matches!(self.rows.get(*index), Some(Row { content: Content::Tiles(tiles), .. }) if tiles.contains(&item)))
     }
 
-    pub(crate) fn first_item_at(&self, top: f64) -> Option<usize> {
-        match self.first_spot_at(top)? {
-            Spot::Folder(_) => None,
-            Spot::Item(item) => Some(item),
-        }
-    }
-
     pub(crate) fn first_spot_at(&self, top: f64) -> Option<Spot> {
         let row = self
             .rows
@@ -454,9 +447,8 @@ mod tests {
             assert_eq!(layout.beside(from, step), to, "{from:?} {step:?}");
         }
         assert_eq!(layout.first_spot_at(0.0), Some(Spot::Folder(0)));
-        assert_eq!(layout.first_item_at(0.0), None);
         let first_photos = layout.rows[3].top;
-        assert_eq!(layout.first_item_at(first_photos), Some(0));
+        assert_eq!(layout.first_spot_at(first_photos), Some(Spot::Item(0)));
     }
 
     #[test]
