@@ -21,7 +21,7 @@ use tempfile::TempDir;
 
 use crate::confine;
 use crate::drive::Drive;
-use crate::process::{Address, Importer, Opening, Order, Remote, Report, run};
+use crate::process::{Address, Failure, Importer, Opening, Order, Remote, Report, run};
 use crate::shelf::{Placing, Shelf, UNFINISHED};
 use crate::source::{Error, Listing, Result, Source, SourceFile};
 
@@ -511,7 +511,7 @@ fn a_cancelled_copy_leaves_nothing_and_the_next_one_works() {
     let cancelled = desk
         .remote()
         .fetch(vec![photo.clone(), video], &mut |_| ControlFlow::Break(()));
-    assert!(cancelled.unwrap_err().is_cancelled);
+    assert_eq!(cancelled.unwrap_err(), Failure::Cancelled);
     assert!(library.contents().is_empty());
 
     let fetched = desk

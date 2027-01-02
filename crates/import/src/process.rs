@@ -66,19 +66,28 @@ pub enum Report {
     Failed(Failure),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Failure {
-    pub reason: String,
-    pub is_cancelled: bool,
-    pub ends_the_import: bool,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum Failure {
+    #[error("the import was cancelled")]
+    Cancelled,
+    #[error("the device was disconnected")]
+    Disconnected,
+    #[error("{0}")]
+    Broken(String),
+    #[error("{0}")]
+    Skipped(String),
 }
 
 impl From<&Error> for Failure {
     fn from(error: &Error) -> Self {
-        Self {
-            reason: error.to_string(),
-            is_cancelled: matches!(error, Error::Cancelled),
-            ends_the_import: error.ends_the_import(),
+        if matches!(error, Error::Cancelled) {
+            Self::Cancelled
+        } else if matches!(error, Error::Disconnected) {
+            Self::Disconnected
+        } else if error.ends_the_import() {
+            Self::Broken(error.to_string())
+        } else {
+            Self::Skipped(error.to_string())
         }
     }
 }
@@ -345,11 +354,7 @@ impl<R: Read, W: Write> Remote<R, W> {
 }
 
 fn stopped(error: &io::Error) -> Failure {
-    Failure {
-        reason: format!("the import stopped unexpectedly: {error}"),
-        is_cancelled: false,
-        ends_the_import: true,
-    }
+    Failure::Broken(format!("the import stopped unexpectedly: {error}"))
 }
 
 fn unexpected() -> Failure {

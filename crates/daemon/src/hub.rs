@@ -551,10 +551,8 @@ impl State {
         if sources != self.sources {
             self.sources.clone_from(&sources);
             self.tell(Event::Sources(sources));
-            if let Some(session) = &self.session {
-                session.wake();
-            }
         }
+        self.end_disconnected_import();
     }
 
     pub(crate) fn touch(&self, library: LibraryId, paths: Vec<PathBuf>) {

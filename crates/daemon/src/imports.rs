@@ -46,6 +46,7 @@ type Importer = Remote<BufReader<ChildStdout>, BufWriter<ChildStdin>>;
 pub(crate) struct Session {
     import: imports::Import,
     source: Source,
+    phone: Option<Address>,
     root: PathBuf,
     wakes: Sender<()>,
     stops: AtomicU64,
@@ -73,22 +74,17 @@ enum Step {
 
 enum End {
     Left,
+    Disconnected,
     Broken(String),
-}
-
-impl End {
-    fn of_listing(failure: Failure) -> Self {
-        if failure.is_cancelled {
-            Self::Left
-        } else {
-            failure.into()
-        }
-    }
 }
 
 impl From<Failure> for End {
     fn from(failure: Failure) -> Self {
-        Self::Broken(failure.reason)
+        match failure {
+            Failure::Cancelled => Self::Left,
+            Failure::Disconnected => Self::Disconnected,
+            Failure::Broken(reason) | Failure::Skipped(reason) => Self::Broken(reason),
+        }
     }
 }
 
@@ -167,12 +163,10 @@ impl Session {
     fn serve(self: &Arc<Self>, hub: &Hub, wakes: &Receiver<()>) -> Result<(), End> {
         let address = self.address(hub)?;
         let mut importer = self.start(hub, address.clone())?;
-        importer
-            .wait_until_unlocked(&mut |_| {
-                hub.change_import(self, |import| import.stage = Stage::Locked);
-                unless(!self.is_watched.load(Ordering::Relaxed))
-            })
-            .map_err(End::of_listing)?;
+        importer.wait_until_unlocked(&mut |_| {
+            hub.change_import(self, |import| import.stage = Stage::Locked);
+            unless(!self.is_watched.load(Ordering::Relaxed))
+        })?;
         self.list(hub, address, &mut importer)?;
         loop {
             if let Some(wanted) = self.next_preview() {
@@ -180,7 +174,7 @@ impl Session {
                 let end = content
                     .as_ref()
                     .err()
-                    .filter(|failure| failure.ends_the_import)
+                    .filter(|failure| !matches!(failure, Failure::Skipped(_)))
                     .cloned();
                 drop(wanted.content.send(content));
                 if let Some(end) = end {
@@ -198,10 +192,6 @@ impl Session {
 
     fn has_stopped(&self, stops: u64) -> bool {
         self.stops.load(Ordering::Relaxed) != stops
-    }
-
-    fn disconnected(&self) -> End {
-        End::Broken(format!("{} was disconnected", self.source.name))
     }
 
     fn has(&self, file: &Known) -> bool {
@@ -227,9 +217,8 @@ impl Session {
                 let drives = hub.drives.as_ref().ok_or(drives::Error::Gone)?;
                 Ok(Address::Drive(drives.open(volume)?))
             }
-            phone @ (Device::Android { .. } | Device::Iphone { .. }) => {
-                let address = hub.state().address_of(phone);
-                Ok(address.ok_or(Error::Disconnected)?)
+            Device::Android { .. } | Device::Iphone { .. } => {
+                Ok(self.phone.clone().ok_or(End::Disconnected)?)
             }
         }
     }
@@ -255,12 +244,10 @@ impl Session {
         importer: &mut Importer,
     ) -> Result<(), End> {
         hub.change_import(self, |import| import.stage = Stage::Listing { found: 0 });
-        let listing = importer
-            .list(&mut |found| {
-                hub.change_import(self, |import| import.stage = Stage::Listing { found });
-                unless(!self.is_watched.load(Ordering::Relaxed))
-            })
-            .map_err(End::of_listing)?;
+        let listing = importer.list(&mut |found| {
+            hub.change_import(self, |import| import.stage = Stage::Listing { found });
+            unless(!self.is_watched.load(Ordering::Relaxed))
+        })?;
         hub.change_import(self, |import| import.left_out = listing.left_out);
         let shots = Shots::group(listing.files);
         self.recognise(hub, &shots, importer)?;
@@ -283,14 +270,12 @@ impl Session {
         if total == 0 {
             return Ok(());
         }
-        let found = importer
-            .compare(suspects.clone(), &mut |done| {
-                hub.change_import(self, |import| {
-                    import.stage = Stage::Comparing { done, total };
-                });
-                unless(!self.is_watched.load(Ordering::Relaxed))
-            })
-            .map_err(End::of_listing)?;
+        let found = importer.compare(suspects.clone(), &mut |done| {
+            hub.change_import(self, |import| {
+                import.stage = Stage::Comparing { done, total };
+            });
+            unless(!self.is_watched.load(Ordering::Relaxed))
+        })?;
         let recognised: Vec<_> = suspects
             .iter()
             .zip(found)
@@ -324,27 +309,22 @@ impl Session {
         let after = before + files.iter().map(|file| file.bytes).sum::<u64>();
         let has_stopped = || self.has_stopped(stops);
         match self.transfer(hub, importer, queued, files, before, &has_stopped) {
-            Ok(None) => Ok(()),
+            Ok(None) | Err(Failure::Cancelled) => Ok(()),
             Ok(Some(copies)) => {
                 hub.record(self, queued, &copies)?;
                 hub.state()
                     .finish_shot(self, stops, shot, after, ShotState::Copied);
                 Ok(())
             }
-            Err(failure) if failure.is_cancelled => Ok(()),
-            Err(failure) if failure.ends_the_import => Err(failure.into()),
-            Err(_) if !self.is_still_at(hub, &listed.address) => Err(self.disconnected()),
-            Err(failure) => {
-                tracing::warn!(
-                    "could not import {}: {}",
-                    queued.path.display(),
-                    failure.reason
-                );
+            Err(Failure::Skipped(reason)) if self.is_still_at(hub, &listed.address) => {
+                tracing::warn!("could not import {}: {reason}", queued.path.display());
                 let mut state = hub.state();
                 state.store.dequeue(queued)?;
-                state.finish_shot(self, stops, shot, after, ShotState::Failed(failure.reason));
+                state.finish_shot(self, stops, shot, after, ShotState::Failed(reason));
                 Ok(())
             }
+            Err(Failure::Skipped(_)) => Err(End::Disconnected),
+            Err(failure) => Err(failure.into()),
         }
     }
 
@@ -378,11 +358,7 @@ impl Session {
             .iter()
             .map(|fetched| Fingerprint::of_file(&File::open(fetched)?))
             .collect::<io::Result<Vec<_>>>()
-            .map_err(|error| Failure {
-                reason: error.to_string(),
-                is_cancelled: false,
-                ends_the_import: true,
-            })?;
+            .map_err(|error| Failure::Broken(error.to_string()))?;
         let placing = files
             .iter()
             .zip(fetched)
@@ -500,6 +476,7 @@ impl Hub {
         }
         let mut state = hub.state();
         let source = state.source(&device).ok_or(Error::Disconnected)?;
+        let phone = state.address_of(&device);
         let import = imports::Import { library, device };
         if let (Some(session), Some(open)) = (&state.session, &state.import) {
             let is_used = session.is_watched.load(Ordering::Relaxed) || open.copying.is_some();
@@ -515,6 +492,7 @@ impl Hub {
         let session = Arc::new(Session {
             import,
             source: source.clone(),
+            phone,
             root,
             wakes,
             stops: AtomicU64::new(0),
@@ -592,9 +570,6 @@ impl Hub {
         let mut state = self.state();
         if !state.is_open(session) {
             return Ok(Step::Leave);
-        }
-        if state.source(&session.import.device).is_none() {
-            return Err(session.disconnected());
         }
         let is_paused = state
             .import
@@ -686,7 +661,7 @@ impl Hub {
         }
         session.wake();
         let content = fetched.recv().map_err(|_closed| Error::NoImport)?;
-        content.map_err(|failure| Error::Unreadable(failure.reason))
+        content.map_err(|failure| Error::Unreadable(failure.to_string()))
     }
 
     pub(crate) fn copy(&self, copy: Copy) -> Result<(), Error> {
@@ -808,6 +783,17 @@ impl State {
         Some(session)
     }
 
+    pub(crate) fn end_disconnected_import(&mut self) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let device = &session.import.device;
+        if self.source(device).is_none() || self.address_of(device) != session.phone {
+            self.end_import(&session, End::Disconnected);
+            session.wake();
+        }
+    }
+
     fn end_import(&mut self, session: &Arc<Session>, end: End) {
         if !self.is_open(session) {
             return;
@@ -817,18 +803,18 @@ impl State {
             return;
         };
         import.copying = None;
-        let is_worth_telling = match end {
-            End::Broken(reason) => {
-                tracing::warn!("the import from {} ended: {reason}", import.source.name);
-                import.stage = Stage::Failed(reason);
-                true
-            }
+        let reason = match end {
             End::Left => {
                 import.stage = Stage::Closed;
-                import.copied + import.failed > 0
+                let is_worth_telling = import.copied + import.failed > 0;
+                return self.set_import(is_worth_telling.then_some(import));
             }
+            End::Disconnected => format!("{} was disconnected", import.source.name),
+            End::Broken(reason) => reason,
         };
-        self.set_import(is_worth_telling.then_some(import));
+        tracing::warn!("the import from {} ended: {reason}", import.source.name);
+        import.stage = Stage::Failed(reason);
+        self.set_import(Some(import));
     }
 
     fn shot(&mut self, id: ShotId) -> Option<&mut Shot> {

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -282,8 +283,10 @@ impl Bench {
                 if path.is_dir() {
                     folders.push(path);
                 } else {
-                    let bytes = fs::read(&path).unwrap();
-                    contents.insert(path, bytes);
+                    match fs::read(&path) {
+                        Ok(bytes) => drop(contents.insert(path, bytes)),
+                        Err(error) => assert_eq!(error.kind(), ErrorKind::NotFound, "{path:?}"),
+                    }
                 }
             }
         }
