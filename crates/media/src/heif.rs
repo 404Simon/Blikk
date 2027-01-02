@@ -1,8 +1,9 @@
+use std::fs::File;
 use std::path::Path;
 
 use blikk_core::item::Size;
 use image::RgbImage;
-use libheif_rs::{ColorSpace, HeifContext, ImageHandle, LibHeif, RgbChroma};
+use libheif_rs::{ColorSpace, HeifContext, ImageHandle, LibHeif, RgbChroma, StreamReader};
 
 use crate::{Error, Result};
 
@@ -44,7 +45,8 @@ pub(crate) fn load(path: &Path) -> Result<RgbImage> {
 }
 
 fn with_picture<T>(path: &Path, read: impl FnOnce(&ImageHandle) -> Result<T>) -> Result<T> {
-    let bytes = std::fs::read(path)?;
-    let context = HeifContext::read_from_bytes(&bytes)?;
+    let file = File::open(path)?;
+    let bytes = file.metadata()?.len();
+    let context = HeifContext::read_from_reader(Box::new(StreamReader::new(file, bytes)))?;
     read(&context.primary_image_handle()?)
 }
