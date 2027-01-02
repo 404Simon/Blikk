@@ -4,8 +4,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use blikk_core::item::{
-    Album, AlbumId, Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place, Progress, Size,
-    Thumbnail,
+    Album, AlbumId, Contents, Inspection, Item, ItemId, Kind, LibraryId, LocalTime, Place,
+    Progress, Size, Subfolder, Thumbnail,
 };
 use blikk_core::timeline::Change;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -15,6 +15,7 @@ use crate::migrations::migrate;
 use crate::reconcile::{Found, Known, Plan, Stamp};
 use crate::scope::Scopes;
 
+const LONGEST_NAME: usize = 255;
 const LONGEST_LIVE_PHOTO: i64 = 5_000;
 const FAILED: i64 = -1;
 const MISSING_CODEC: i64 = -2;
@@ -387,6 +388,49 @@ impl Store {
         Ok(items.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn browse(&self, library: LibraryId, folder: &Path) -> Result<Contents> {
+        let (start, end) = contents(folder);
+        let mut query = self.connection.prepare_cached(
+            "SELECT path, id, taken FROM files
+             WHERE library = ?1 AND path > ?2 AND path < ?3 AND leader IS NULL AND inspected = 1
+             ORDER BY path",
+        )?;
+        let mut rows = query.query(params![library.0, start, end])?;
+        let mut items = Vec::new();
+        let mut folders: Vec<(Subfolder, i64)> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = ItemId(row.get(1)?);
+            let taken = row.get(2)?;
+            let path = row.get_ref(0)?.as_blob().map_err(rusqlite::Error::from)?;
+            let inside = path.get(start.len()..).unwrap_or_default();
+            let mut names = inside.splitn(2, |byte| *byte == b'/');
+            let (Some(name), Some(_)) = (names.next(), names.next()) else {
+                items.push(id);
+                continue;
+            };
+            match folders.last_mut() {
+                Some((folder, newest)) if bytes(&folder.name) == name => {
+                    folder.items += 1;
+                    if taken > *newest {
+                        (folder.cover, *newest) = (id, taken);
+                    }
+                }
+                _ => {
+                    let name = self::path(name.to_vec());
+                    let folder = Subfolder {
+                        name,
+                        items: 1,
+                        cover: id,
+                    };
+                    folders.push((folder, taken));
+                }
+            }
+        }
+        let mut folders: Vec<_> = folders.into_iter().map(|(folder, _)| folder).collect();
+        folders.sort_by_cached_key(|folder| folder.name.to_string_lossy().to_lowercase());
+        Ok(Contents { folders, items })
+    }
+
     pub fn files(&self, id: ItemId) -> Result<Option<Files>> {
         let files = self
             .connection
@@ -649,7 +693,7 @@ pub(crate) fn stem(path: &Path) -> Vec<u8> {
 fn contents(scope: &Path) -> (Vec<u8>, Vec<u8>) {
     let scope = bytes(scope);
     if scope.is_empty() {
-        return (Vec::new(), vec![u8::MAX]);
+        return (Vec::new(), vec![u8::MAX; LONGEST_NAME + 1]);
     }
     let after_slash = b'/' + 1;
     ([scope, b"/"].concat(), [scope, &[after_slash]].concat())

@@ -59,6 +59,26 @@ pub struct Item {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subfolder {
+    #[serde(with = "crate::raw")]
+    pub name: PathBuf,
+    pub items: u64,
+    pub cover: ItemId,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contents {
+    pub folders: Vec<Subfolder>,
+    pub items: Vec<ItemId>,
+}
+
+impl Contents {
+    pub const fn is_empty(&self) -> bool {
+        self.folders.is_empty() && self.items.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Place {
     Folder(#[serde(with = "crate::raw")] PathBuf),
     Drive {

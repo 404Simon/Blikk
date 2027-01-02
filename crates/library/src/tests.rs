@@ -4,7 +4,9 @@
 )]
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::slice;
 
@@ -584,4 +586,87 @@ fn a_file_counts_once_although_it_is_read_and_drawn() {
         .collect();
     bench.store.drawn(&drawn).unwrap();
     assert_eq!(progress(&bench), done(4));
+}
+
+fn folders(bench: &Bench, folder: &str) -> Vec<(String, u64)> {
+    let contents = bench.store.browse(bench.library, Path::new(folder));
+    let folders = contents.unwrap().folders.into_iter();
+    folders
+        .map(|folder| (folder.name.to_string_lossy().into_owned(), folder.items))
+        .collect()
+}
+
+#[test]
+fn a_folder_shows_what_is_directly_in_it() {
+    let mut bench = Bench::new();
+    for path in [
+        "top.jpg",
+        "b/one.jpg",
+        "b/deep/er/two.jpg",
+        "b-c/three.jpg",
+        "b.d/four.jpg",
+        "A/five.jpg",
+    ] {
+        bench.write(path, path);
+    }
+    bench.write("notes/list.txt", "no photo");
+    bench.update();
+
+    let counted = |name: &str, items| (name.to_owned(), items);
+    assert_eq!(
+        folders(&bench, ""),
+        [
+            counted("A", 1),
+            counted("b", 2),
+            counted("b-c", 1),
+            counted("b.d", 1)
+        ]
+    );
+    assert_eq!(folders(&bench, "b"), [counted("deep", 1)]);
+    assert_eq!(folders(&bench, "b/deep/er"), []);
+
+    for (folder, file) in [("", "top.jpg"), ("b", "one.jpg"), ("b/deep/er", "two.jpg")] {
+        let folder = Path::new(folder);
+        let items = bench.store.browse(bench.library, folder).unwrap().items;
+        let [item] = items[..] else {
+            panic!("{items:?} in {folder:?}");
+        };
+        let shown = bench.store.files(item).unwrap().unwrap();
+        assert_eq!(shown.path, folder.join(file));
+    }
+    let nowhere = bench.store.browse(bench.library, Path::new("b/gone"));
+    assert!(nowhere.unwrap().is_empty());
+}
+
+#[test]
+fn a_folder_counts_items_and_shows_the_newest() {
+    let mut bench = Bench::new();
+    bench.write("trip/P1.RW2", "raw");
+    bench.write("trip/P1.JPG", "the newest, as the bench dates by length");
+    bench.write("trip/IMG_1.HEIC", "photo");
+    bench.write("trip/IMG_1.mov", "clip");
+    bench.update();
+    let newest = bench.items()[0].id;
+
+    let contents = bench.store.browse(bench.library, Path::new("")).unwrap();
+    let [trip] = &contents.folders[..] else {
+        panic!("{contents:?}");
+    };
+    assert_eq!((trip.items, trip.cover), (2, newest));
+}
+
+#[test]
+fn names_that_are_not_text_are_browsed_and_stay_known() {
+    let mut bench = Bench::new();
+    let name = Path::new(OsStr::from_bytes(b"\xff\xffr"));
+    fs::create_dir(bench.pictures().join(name)).unwrap();
+    fs::write(bench.pictures().join(name).join("a.jpg"), "a").unwrap();
+    bench.update();
+    bench.update();
+
+    let id = bench.only().id;
+    let root = bench.store.browse(bench.library, Path::new("")).unwrap();
+    assert_eq!(root.folders[0].name, name);
+    let inside = bench.store.browse(bench.library, name).unwrap();
+    assert_eq!(inside.items, [id]);
 }
