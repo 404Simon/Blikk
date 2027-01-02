@@ -323,6 +323,8 @@ impl<'a> Session<'a> {
                 .tell("Everything was copied before the phone was unplugged");
             return;
         }
+        let words = format!("Copying the {left} items that are left, this takes a few minutes");
+        self.owner.tell(&words);
         self.view.ask(Request::ContinueCopying).unwrap();
         self.wait_until_copied(shots);
         let words = format!("Copied the {left} items that were left");
