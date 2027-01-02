@@ -56,7 +56,7 @@ impl Player {
         let uri = gstreamer::glib::filename_to_uri(path, None).map_err(failed)?;
         let source = ElementFactory::make("uridecodebin")
             .property("uri", uri.as_str())
-            .property("caps", Caps::new_empty_simple("video/x-raw"))
+            .property("caps", Caps::builder("video/x-raw").any_features().build())
             .property("expose-all-streams", false)
             .build()
             .map_err(failed)?;

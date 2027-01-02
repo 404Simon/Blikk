@@ -99,12 +99,12 @@ impl Folder {
         image::open(target).unwrap().into_rgb8()
     }
 
-    fn video(&self, name: &str, muxer: &str) -> PathBuf {
+    fn video(&self, name: &str, format: &str) -> PathBuf {
         gstreamer::init().unwrap();
         let path = self.0.path().join(name);
         let pipeline = gstreamer::parse::launch(&format!(
             "videotestsrc num-buffers=60 pattern=red ! video/x-raw,width=320,height=180,framerate=30/1
-             ! jpegenc ! {muxer} ! filesink location=\"{}\"",
+             ! {format} ! filesink location=\"{}\"",
             path.display()
         ))
         .unwrap();
@@ -248,12 +248,13 @@ fn a_motion_photo_gives_its_clip_back() {
 #[test]
 fn a_video_has_a_length_a_size_and_a_poster() {
     let folder = Folder::new();
-    for (name, muxer) in [
-        ("a.mov", "qtmux"),
-        ("a.mkv", "matroskamux"),
-        ("a.avi", "avimux"),
+    for (name, format) in [
+        ("a.mov", "jpegenc ! qtmux"),
+        ("a.mkv", "jpegenc ! matroskamux"),
+        ("a.avi", "jpegenc ! avimux"),
+        ("a.mp4", "openh264enc ! h264parse ! mp4mux"),
     ] {
-        let path = folder.video(name, muxer);
+        let path = folder.video(name, format);
         let inspection = inspect(&path).unwrap();
 
         assert_eq!(
@@ -275,7 +276,7 @@ fn a_video_has_a_length_a_size_and_a_poster() {
 #[test]
 fn a_video_without_a_decoder_says_so() {
     let folder = Folder::new();
-    let path = folder.video("a.mov", "qtmux");
+    let path = folder.video("a.mov", "jpegenc ! qtmux");
     let mut film = std::fs::read(&path).unwrap();
     let codec = film.windows(4).rposition(|bytes| bytes == b"jpeg").unwrap();
     film[codec..codec + 4].copy_from_slice(b"zzzz");
@@ -294,7 +295,7 @@ fn a_video_without_a_decoder_says_so() {
 fn a_video_is_dated_by_when_it_was_filmed() {
     const SECONDS_FROM_1904_TO_1970: u32 = 2_082_844_800;
     let folder = Folder::new();
-    let path = folder.video("a.mov", "qtmux");
+    let path = folder.video("a.mov", "jpegenc ! qtmux");
     let filmed: u32 = 1_715_918_400;
     let mut bytes = std::fs::read(&path).unwrap();
     let header = bytes.windows(4).position(|name| name == b"mvhd").unwrap();
