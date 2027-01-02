@@ -10,7 +10,7 @@ use blikk_core::paths::Paths;
 use blikk_core::protocol::{Envelope, Frame, Hello, Request, VERSION};
 use crossbeam_channel::{Receiver, Sender, select, unbounded};
 
-use crate::hub::Hub;
+use crate::hub::{Error, Hub};
 use crate::imports::Guest;
 
 pub(crate) struct Server {
@@ -95,7 +95,11 @@ fn converse(hub: Arc<Hub>, stream: &UnixStream, outdated: &Sender<()>) -> io::Re
         let reply = move || {
             let asked = described(&request);
             let answer = Hub::answer(&hub, request).map_err(|error| {
-                tracing::warn!("could not {asked}: {error}");
+                if matches!(error, Error::NoImport) {
+                    tracing::debug!("could not {asked}: {error}");
+                } else {
+                    tracing::warn!("could not {asked}: {error}");
+                }
                 error.problem()
             });
             drop(replies.send(Frame::Reply { id, answer }));
