@@ -363,12 +363,14 @@ impl Session {
             .iter()
             .zip(fetched)
             .zip(&fingerprints)
-            .map(|((file, fetched), fingerprint)| Placing {
-                name: file.path.file_name().unwrap_or_default().to_owned(),
-                twins: hub.twins(self.import.library, file.bytes, *fingerprint),
-                fetched,
+            .map(|((file, fetched), fingerprint)| {
+                Ok(Placing {
+                    name: file.path.file_name().unwrap_or_default().to_owned(),
+                    twins: hub.twins(self.import.library, file.bytes, *fingerprint)?,
+                    fetched,
+                })
             })
-            .collect();
+            .collect::<Result<_, Failure>>()?;
         let places = importer.place(placing, folder)?;
         let copies = files.iter().zip(places).zip(fingerprints);
         Ok(Some(
@@ -593,11 +595,14 @@ impl Hub {
         copying.unwrap_or_default().done_bytes
     }
 
-    fn twins(&self, library: LibraryId, bytes: u64, fingerprint: Fingerprint) -> Vec<PathBuf> {
+    fn twins(
+        &self,
+        library: LibraryId,
+        bytes: u64,
+        fingerprint: Fingerprint,
+    ) -> Result<Vec<PathBuf>, Failure> {
         let twins = self.state().store.twins(library, bytes, fingerprint);
-        twins
-            .inspect_err(|error| tracing::error!("could not look for copies: {error}"))
-            .unwrap_or_default()
+        twins.map_err(|error| Failure::Broken(format!("could not look for copies: {error}")))
     }
 
     fn record(&self, session: &Session, queued: &Queued, copies: &[Copied]) -> Result<(), End> {
