@@ -124,6 +124,12 @@ impl Session {
         }
     }
 
+    fn close(&self) {
+        self.stops.fetch_add(1, Ordering::Relaxed);
+        self.is_watched.store(false, Ordering::Relaxed);
+        self.wake();
+    }
+
     fn importer(&self) -> MutexGuard<'_, Option<Child>> {
         self.importer.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -560,7 +566,7 @@ impl Hub {
         tracing::info!("import from {} into library {}", source.name, library.0);
         let replaced = state.session.replace(Arc::clone(&session));
         if let Some(replaced) = &replaced {
-            replaced.wake();
+            replaced.close();
         }
         state.set_import(Some(Import {
             source,
@@ -598,6 +604,9 @@ impl Hub {
         let is_there = |file: &Known| session.has(file);
         let compared = shots.compare(&Seen::new(&before, &is_there));
         let mut state = self.state();
+        if !state.is_open(session) {
+            return Ok(());
+        }
         let mut left_over = 0;
         for queued in state.store.queue(&session.import)? {
             if shots.find(&queued.path).is_some() {
@@ -606,16 +615,14 @@ impl Hub {
                 state.store.dequeue(&queued)?;
             }
         }
-        if state.is_open(session) {
-            let new = compared.iter().filter(|shot| shot.state.can_be_copied());
-            tracing::info!("{} shots are not imported yet", new.count());
-            state.shots.clone_from(&compared);
-            state.tell(Event::Shots(compared));
-            state.change_import(|import| {
-                import.stage = Stage::Ready;
-                import.left_over = left_over;
-            });
-        }
+        let new = compared.iter().filter(|shot| shot.state.can_be_copied());
+        tracing::info!("{} shots are not imported yet", new.count());
+        state.shots.clone_from(&compared);
+        state.tell(Event::Shots(compared));
+        state.change_import(|import| {
+            import.stage = Stage::Ready;
+            import.left_over = left_over;
+        });
         Ok(())
     }
 
@@ -840,7 +847,7 @@ impl State {
         let session = self
             .session
             .take_if(|session| session.import.library == library)?;
-        session.wake();
+        session.close();
         self.set_import(None);
         Some(session)
     }
@@ -852,7 +859,6 @@ impl State {
         let device = &session.import.device;
         if self.source(device).is_none() || self.address_of(device) != session.phone {
             self.end_import(&session, End::Disconnected);
-            session.wake();
         }
     }
 
@@ -861,7 +867,7 @@ impl State {
             return;
         }
         self.session = None;
-        session.is_watched.store(false, Ordering::Relaxed);
+        session.close();
         let Some(mut import) = self.import.take() else {
             return;
         };
