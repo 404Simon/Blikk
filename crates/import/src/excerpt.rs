@@ -39,7 +39,7 @@ impl Excerpt {
         let mut at = 0;
         for _ in 0..MOST_BOXES {
             let header = take(at, HEADER.min(bytes - at))?;
-            let Some((kind, length)) = measure(&header.content) else {
+            let Some((kind, length)) = measure(&header.content, bytes - at) else {
                 break;
             };
             let Some(end) = at.checked_add(length).filter(|end| *end <= bytes) else {
@@ -73,14 +73,15 @@ impl Excerpt {
     }
 }
 
-fn measure(header: &[u8]) -> Option<([u8; 4], u64)> {
+fn measure(header: &[u8], left: u64) -> Option<([u8; 4], u64)> {
     let (short, rest) = header.split_first_chunk()?;
     let (kind, rest) = rest.split_first_chunk()?;
-    let length = match u32::from_be_bytes(*short) {
-        1 => u64::from_be_bytes(*rest.first_chunk()?),
-        length => length.into(),
+    let (length, smallest) = match u32::from_be_bytes(*short) {
+        0 => (left, 8),
+        1 => (u64::from_be_bytes(*rest.first_chunk()?), HEADER),
+        length => (length.into(), 8),
     };
-    (length >= 8).then_some((*kind, length))
+    (length >= smallest).then_some((*kind, length))
 }
 
 #[cfg(test)]
@@ -140,6 +141,24 @@ mod tests {
         let film = [frames, index.clone()].concat();
 
         assert!(shorten(&film).0.ends_with(&index));
+    }
+
+    #[test]
+    fn an_index_that_lasts_until_the_end_is_found() {
+        let frames = part(*b"mdat", &vec![7; LARGE]);
+        let index = [&[0; 4], b"moov".as_slice(), b"where the frames are"].concat();
+        let film = [frames, index.clone()].concat();
+
+        assert!(shorten(&film).0.ends_with(&index));
+    }
+
+    #[test]
+    fn a_long_header_is_at_least_as_long_as_itself() {
+        let header =
+            |length: u64| [&[0, 0, 0, 1], b"mdat".as_slice(), &length.to_be_bytes()].concat();
+
+        assert_eq!(measure(&header(15), 100), None);
+        assert_eq!(measure(&header(16), 100), Some((*b"mdat", 16)));
     }
 
     proptest! {
