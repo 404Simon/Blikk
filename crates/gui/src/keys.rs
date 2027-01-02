@@ -108,6 +108,10 @@ fn in_viewer(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let is_on_slider = matches!(tx.focused(), Some("seek" | "volume"));
+    let is_on_control = tx.focus_visible()
+        && tx
+            .focused_path()
+            .is_some_and(|path| path.split('/').any(|key| key == "viewer"));
     match &event.key {
         Key::Escape => s.close_viewer(tx),
         Key::Left | Key::Right if is_on_slider => return false,
@@ -117,6 +121,7 @@ fn in_viewer(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Right => {
             s.view_beside(1, tx);
         }
+        Key::Text(letter) if letter == " " && is_on_control => return false,
         Key::Text(letter) => return viewer_letter(s, letter, tx),
         _ => return false,
     }

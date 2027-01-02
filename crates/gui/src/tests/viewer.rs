@@ -226,6 +226,23 @@ fn a_photo_opens_again_after_its_drive_came_back() {
     bench.tell(Event::Libraries(with_drive(Presence::Offline).libraries));
     assert!(!bench.has("viewer"));
     bench.tell(Event::Libraries(with_drive(Presence::Online).libraries));
+    bench.waiting_requests();
     bench.click("photo-8");
     assert!(bench.has("viewed-8"));
+    assert_eq!(bench.request(), Request::Open(ItemId(8)));
+}
+
+#[test]
+fn space_presses_the_button_that_the_keyboard_is_on() {
+    let mut bench = viewing("photo-4");
+    while bench
+        .rt
+        .elements()
+        .iter()
+        .all(|element| !element.focused || element.key.as_deref() != Some("close-viewer"))
+    {
+        bench.press(Key::Tab);
+    }
+    bench.press(Key::Text(" ".to_owned()));
+    assert!(!bench.has("viewer"));
 }
